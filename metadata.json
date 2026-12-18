@@ -1,0 +1,6 @@
+{
+  "name": "九州舆图工作台",
+  "description": "面向春秋战国 SLG 游戏的 DEM 地形、代价加权 Voronoi 疆域与 GeoJSON 拓扑校准工作台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

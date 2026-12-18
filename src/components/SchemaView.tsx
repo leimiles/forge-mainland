@@ -1,0 +1,337 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { Check, Copy, Download, Upload } from 'lucide-react';
+import {
+  buildEngineRuntimeJSON,
+  buildHexBakedSample,
+  buildMasterGeoJSON,
+  buildParadoxFormat,
+  renderProvinceIdBitmapDataUrl,
+  triggerFileDownload,
+} from '../engine/exporters';
+import {
+  Chokepoint,
+  DEMGrid,
+  EraId,
+  RouteEdge,
+  Settlement,
+  VoronoiConfig,
+  VoronoiResult,
+} from '../types/mapTypes';
+
+interface SchemaViewProps {
+  settlements: Settlement[];
+  chokepoints: Chokepoint[];
+  routes: RouteEdge[];
+  dem: DEMGrid;
+  voronoi: VoronoiResult;
+  era: EraId;
+  config: VoronoiConfig;
+  onImportGeoJSON: (raw: string) => { ok: boolean; message: string };
+}
+
+type FormatKey = 'geojson' | 'paradox' | 'engine' | 'hex';
+type GeoFilterKey = 'all' | 'settlement' | 'chokepoint' | 'route' | 'territory';
+
+export const SchemaView: React.FC<SchemaViewProps> = ({
+  settlements,
+  chokepoints,
+  routes,
+  dem,
+  voronoi,
+  era,
+  config,
+  onImportGeoJSON,
+}) => {
+  const [activeFormat, setActiveFormat] = useState<FormatKey>('geojson');
+  const [geoFilter, setGeoFilter] = useState<GeoFilterKey>('all');
+  const [copied, setCopied] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const masterGeoJSON = useMemo(
+    () => buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config),
+    [settlements, chokepoints, routes, dem, voronoi, era, config]
+  );
+
+  const paradoxData = useMemo(
+    () => buildParadoxFormat(settlements, chokepoints, routes, voronoi, era),
+    [settlements, chokepoints, routes, voronoi, era]
+  );
+
+  const engineRuntime = useMemo(
+    () => buildEngineRuntimeJSON(settlements, chokepoints, routes, dem, voronoi, era, config),
+    [settlements, chokepoints, routes, dem, voronoi, era, config]
+  );
+
+  const hexSample = useMemo(
+    () => buildHexBakedSample(settlements, chokepoints, dem, voronoi),
+    [settlements, chokepoints, dem, voronoi]
+  );
+
+  const provincePngUrl = useMemo(() => {
+    if (activeFormat !== 'paradox') return '';
+    return renderProvinceIdBitmapDataUrl(settlements, voronoi);
+  }, [activeFormat, settlements, voronoi]);
+
+  const displayedText = useMemo(() => {
+    if (activeFormat === 'geojson') {
+      if (geoFilter === 'all') {
+        return JSON.stringify(masterGeoJSON, null, 2);
+      }
+      return JSON.stringify(
+        {
+          ...masterGeoJSON,
+          features: masterGeoJSON.features.filter(
+            (f) => f.properties.feature_type === geoFilter
+          ),
+        },
+        null,
+        2
+      );
+    }
+    if (activeFormat === 'paradox') {
+      return `# 1. definition.csv (行省/城池 RGB ID 映射表)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (关隘与渡口特殊邻接表)\n${paradoxData.adjacenciesCsv}`;
+    }
+    if (activeFormat === 'engine') {
+      return JSON.stringify(engineRuntime, null, 2);
+    }
+    return JSON.stringify(hexSample, null, 2);
+  }, [activeFormat, geoFilter, masterGeoJSON, paradoxData, engineRuntime, hexSample]);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(displayedText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleDownloadCurrent = () => {
+    if (activeFormat === 'geojson') {
+      triggerFileDownload(
+        `warring_states_${era}_master.geojson`,
+        JSON.stringify(masterGeoJSON, null, 2),
+        'application/geo+json'
+      );
+    } else if (activeFormat === 'paradox') {
+      triggerFileDownload('definition.csv', paradoxData.definitionCsv, 'text/csv;charset=utf-8');
+      triggerFileDownload('adjacencies.csv', paradoxData.adjacenciesCsv, 'text/csv;charset=utf-8');
+    } else if (activeFormat === 'engine') {
+      triggerFileDownload(
+        `slg_runtime_topology_${era}.json`,
+        JSON.stringify(engineRuntime, null, 2)
+      );
+    } else {
+      triggerFileDownload(
+        `rtk11_hex_baked_sample.json`,
+        JSON.stringify(hexSample, null, 2)
+      );
+    }
+  };
+
+  const handleDownloadProvincePng = () => {
+    if (!provincePngUrl) return;
+    const a = document.createElement('a');
+    a.href = provincePngUrl;
+    a.download = 'provinces.png';
+    a.click();
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = onImportGeoJSON(String(reader.result || ''));
+      setImportFeedback(res.message);
+      setTimeout(() => setImportFeedback(null), 4000);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const formatCards: { key: FormatKey; title: string; subtitle: string; filename: string }[] = [
+    {
+      key: 'geojson',
+      title: '标准 GeoJSON 主数据',
+      subtitle: '兼容 QGIS / WebGIS 校准，含城池、关隘、道路与实时追踪的 Voronoi 多边形',
+      filename: 'world_master.geojson',
+    },
+    {
+      key: 'paradox',
+      title: 'Paradox 风格（P 社管线）',
+      subtitle: 'provinces.png RGB 区域位图 + definition.csv + adjacencies.csv 关隘邻接表',
+      filename: 'definition.csv + provinces.png',
+    },
+    {
+      key: 'engine',
+      title: 'SLG 引擎运行时拓扑',
+      subtitle: '剥离地理冗余，直接供 Unity / Unreal / Godot 寻路与战略 AI 读取的紧凑图',
+      filename: 'slg_runtime_topology.json',
+    },
+    {
+      key: 'hex',
+      title: '三国志 11 格网烘焙样本',
+      subtitle: '展示校准后的矢量与 DEM 如何作为下游输入，自动切片为六边形战棋属性表',
+      filename: 'rtk11_hex_sample.json',
+    },
+  ];
+
+  return (
+    <div className="flex-1 h-full flex overflow-hidden bg-[#0B1117]">
+      {/* Left Format Selector */}
+      <aside className="w-[300px] shrink-0 h-full bg-[#111822] border-r border-[#243040] p-4 flex flex-col gap-5 overflow-y-auto">
+        <div>
+          <h2 className="text-sm font-semibold text-[#E6EDF3]">输出格式与行业规范</h2>
+          <p className="mt-1.5 text-xs text-[#8B9BB0] leading-relaxed">
+            所有格式均由当前校准的地图状态实时编译生成。你可以先用 GeoJSON 迭代考据，再导出各引擎目标产物。
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          {formatCards.map((item) => {
+            const active = activeFormat === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setActiveFormat(item.key)}
+                className={`p-3 rounded-md border text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#172231] border-[#D99B26]/70 text-[#E6EDF3]'
+                    : 'bg-[#0E151E] border-[#1F2A38] text-[#94A3B8] hover:border-[#334459]'
+                }`}
+              >
+                <div className="text-xs font-semibold">{item.title}</div>
+                <div className="text-[11px] font-mono text-[#D99B26]/90 mt-1">{item.filename}</div>
+                <div className="text-[11px] text-[#7D8FA6] mt-1.5 leading-relaxed">
+                  {item.subtitle}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* GeoJSON Round-trip Import */}
+        <div className="mt-auto border-t border-[#202B3A] pt-4">
+          <div className="text-xs font-medium text-[#CBD5E1] mb-1.5">导入已有 GeoJSON 校准稿</div>
+          <p className="text-[11px] text-[#7D8FA6] mb-3 leading-relaxed">
+            支持导入本工具导出或经 QGIS 微调的 GeoJSON 文件，还原城池、关隘与道路拓扑。
+          </p>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.geojson"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-[#182230] hover:bg-[#213044] border border-[#2C3B4E] rounded-md text-[#E6EDF3] transition-colors cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>导入 GeoJSON 文件</span>
+          </button>
+          {importFeedback && (
+            <div className="mt-2 text-[11px] text-[#E5A93B]">{importFeedback}</div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Live Code & Bitmap Inspector */}
+      <main className="flex-1 h-full flex flex-col overflow-hidden">
+        <div className="px-5 py-3 border-b border-[#202B3A] bg-[#0E151E] flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-xs font-medium text-[#CBD5E1] whitespace-nowrap">
+              {formatCards.find((f) => f.key === activeFormat)?.title}
+            </span>
+            {activeFormat === 'geojson' && (
+              <div className="flex items-center gap-1 p-0.5 bg-[#090F16] border border-[#202B3A] rounded-md">
+                {(
+                  [
+                    ['all', '全部要素'],
+                    ['settlement', '城池'],
+                    ['chokepoint', '关隘'],
+                    ['route', '道路'],
+                    ['territory', 'Voronoi 疆域面'],
+                  ] as [GeoFilterKey, string][]
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setGeoFilter(k)}
+                    className={`px-2.5 py-1 text-[11px] rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      geoFilter === k
+                        ? 'bg-[#1D2A3A] text-[#F5D38E] font-medium'
+                        : 'text-[#8B9BB0] hover:text-[#E6EDF3]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] font-mono text-[#64748B] tabular-nums mr-1">
+              {(new Blob([displayedText]).size / 1024).toFixed(1)} KB
+            </span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-[#4ADE80]" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? '已复制' : '复制文本'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCurrent}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>下载当前产物</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Paradox Province ID Bitmap Preview Banner */}
+        {activeFormat === 'paradox' && provincePngUrl && (
+          <div className="px-5 py-4 bg-[#0D141C] border-b border-[#202B3A] flex items-center gap-6 shrink-0">
+            <img
+              src={provincePngUrl}
+              alt="Paradox Style Province ID Map"
+              className="w-[210px] h-[164px] border border-[#2C3A4D] rounded bg-[#090F16]"
+              style={{ imageRendering: 'pixelated' }}
+            />
+            <div className="flex flex-col gap-2 max-w-xl">
+              <div className="text-xs font-semibold text-[#E6EDF3]">
+                provinces.png — 无抗锯齿唯一 RGB 索引位图（Clausewitz 引擎标准）
+              </div>
+              <p className="text-xs text-[#8B9BB0] leading-relaxed">
+                Paradox（欧陆风云、十字军之王、维多利亚）核心地图机制：每个城池/省份在位图中拥有唯一的精确 RGB 值，引擎通过读取像素 RGB 与下方 <code className="text-[#CBD5E1]">definition.csv</code> 对照实现 O(1) 像素级归属查询与边界自动提取。
+              </p>
+              <div>
+                <button
+                  type="button"
+                  onClick={handleDownloadProvincePng}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>下载 provinces.png ({voronoi.width}×{voronoi.height})</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Code Viewer */}
+        <div className="flex-1 overflow-auto p-5 bg-[#090F16]">
+          <pre className="text-xs leading-relaxed font-mono text-[#CBD5E1] whitespace-pre select-text">
+            {displayedText}
+          </pre>
+        </div>
+      </main>
+    </div>
+  );
+};

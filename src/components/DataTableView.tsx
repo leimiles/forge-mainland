@@ -1,0 +1,351 @@
+import React, { useMemo, useState } from 'react';
+import { MapPin, Search } from 'lucide-react';
+import { FACTIONS } from '../data/warringStatesData';
+import { sampleElevationAt } from '../engine/demGenerator';
+import { computeRouteMetrics } from '../engine/voronoiEngine';
+import {
+  Chokepoint,
+  DEMGrid,
+  EraId,
+  FactionId,
+  RouteEdge,
+  Settlement,
+  VoronoiConfig,
+  VoronoiResult,
+} from '../types/mapTypes';
+
+interface DataTableViewProps {
+  settlements: Settlement[];
+  chokepoints: Chokepoint[];
+  routes: RouteEdge[];
+  dem: DEMGrid;
+  voronoi: VoronoiResult;
+  era: EraId;
+  config: VoronoiConfig;
+  onJumpToSettlement: (id: string) => void;
+  onJumpToChokepoint: (id: string) => void;
+  onJumpToRoute: (id: string) => void;
+}
+
+type TableSubTab = 'settlements' | 'chokepoints' | 'routes';
+
+export const DataTableView: React.FC<DataTableViewProps> = ({
+  settlements,
+  chokepoints,
+  routes,
+  dem,
+  voronoi,
+  era,
+  config,
+  onJumpToSettlement,
+  onJumpToChokepoint,
+  onJumpToRoute,
+}) => {
+  const [subTab, setSubTab] = useState<TableSubTab>('settlements');
+  const [query, setQuery] = useState('');
+  const [factionFilter, setFactionFilter] = useState<FactionId | 'all'>('all');
+
+  const settlementsById = useMemo(
+    () => Object.fromEntries(settlements.map((s) => [s.id, s])),
+    [settlements]
+  );
+
+  const chokepointsById = useMemo(
+    () => Object.fromEntries(chokepoints.map((c) => [c.id, c])),
+    [chokepoints]
+  );
+
+  const activeFactions = useMemo(() => {
+    const set = new Set<FactionId>();
+    settlements.forEach((s) => set.add(s.factionByEra[era]));
+    return Array.from(set);
+  }, [settlements, era]);
+
+  const filteredSettlements = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return settlements.filter((s) => {
+      if (factionFilter !== 'all' && s.factionByEra[era] !== factionFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.modernRef.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q)
+      );
+    });
+  }, [settlements, query, factionFilter, era]);
+
+  const filteredChokepoints = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return chokepoints.filter(
+      (c) =>
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        c.modernRef.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q)
+    );
+  }, [chokepoints, query]);
+
+  const filteredRoutes = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return routes.filter((r) => {
+      const a = settlementsById[r.from];
+      const b = settlementsById[r.to];
+      if (!a || !b) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        b.name.toLowerCase().includes(q) ||
+        (r.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [routes, query, settlementsById]);
+
+  return (
+    <div className="flex-1 h-full flex flex-col overflow-hidden bg-[#0B1117]">
+      {/* Filter Toolbar */}
+      <div className="px-6 py-3.5 border-b border-[#202B3A] bg-[#0E151E] flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-1 p-1 bg-[#090F16] border border-[#202B3A] rounded-md">
+          {(
+            [
+              ['settlements', `城池 (${settlements.length})`],
+              ['chokepoints', `关隘津渡 (${chokepoints.length})`],
+              ['routes', `战略道路 (${routes.length})`],
+            ] as [TableSubTab, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSubTab(key)}
+              className={`px-3 py-1.5 text-xs rounded transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === key
+                  ? 'bg-[#1D2A3A] text-[#F5D38E] font-medium'
+                  : 'text-[#8B9BB0] hover:text-[#E6EDF3]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-3">
+          {subTab === 'settlements' && (
+            <select
+              value={factionFilter}
+              onChange={(e) => setFactionFilter(e.target.value as FactionId | 'all')}
+              className="px-2.5 py-1.5 text-xs bg-[#090F16] border border-[#243040] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D99B26]"
+            >
+              <option value="all">全部诸侯势力</option>
+              {activeFactions.map((fid) => (
+                <option key={fid} value={fid}>
+                  {FACTIONS[fid].name}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="检索古地名、今地参考或 ID..."
+              className="pl-8 pr-3 py-1.5 w-60 text-xs bg-[#090F16] border border-[#243040] rounded text-[#E6EDF3] placeholder-[#586A80] focus:outline-none focus:border-[#D99B26]"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* High-Density Data Table */}
+      <div className="flex-1 overflow-auto px-6 py-4">
+        <div className="border border-[#202B3A] rounded-md overflow-hidden bg-[#111822]">
+          {subTab === 'settlements' && (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
+                  <th className="py-2.5 px-3.5 font-medium">城池名称</th>
+                  <th className="py-2.5 px-3 font-medium">今地参考</th>
+                  <th className="py-2.5 px-3 font-medium">归属</th>
+                  <th className="py-2.5 px-3 font-medium text-right">经纬度</th>
+                  <th className="py-2.5 px-3 font-medium text-right">DEM 海拔</th>
+                  <th className="py-2.5 px-3 font-medium text-right">辐射权重</th>
+                  <th className="py-2.5 px-3 font-medium text-right">辖区面积</th>
+                  <th className="py-2.5 px-3 font-medium text-right">平原 / 山地</th>
+                  <th className="py-2.5 px-3 font-medium text-right">邻接数</th>
+                  <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1B2432]">
+                {filteredSettlements.map((st) => {
+                  const stats = voronoi.statsById[st.id];
+                  const faction = FACTIONS[st.factionByEra[era]];
+                  const elev = sampleElevationAt(dem, st.lon, st.lat);
+                  return (
+                    <tr
+                      key={st.id}
+                      onClick={() => onJumpToSettlement(st.id)}
+                      className="hover:bg-[#172231] transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">
+                        {st.name}
+                        <span className="ml-2 font-mono text-[11px] text-[#586A80]">{st.id}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#94A3B8]">{st.modernRef}</td>
+                      <td className="py-2.5 px-3 text-[#CBD5E1]">{faction.name}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
+                        {st.lon.toFixed(2)}°E, {st.lat.toFixed(2)}°N
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {elev} m
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#E5A93B]">
+                        {st.voronoiWeight.toFixed(2)}×
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {(stats?.areaKm2Approx ?? 0).toLocaleString()} km²
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#8B9BB0]">
+                        {Math.round((stats?.terrainComposition.plain ?? 0) * 100)}% /{' '}
+                        {Math.round((stats?.terrainComposition.mountain ?? 0) * 100)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {stats?.adjacencies.length ?? 0}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <span className="inline-flex items-center gap-1 text-[#D99B26] hover:underline">
+                          <MapPin className="w-3 h-3" />
+                          <span>校准</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+
+          {subTab === 'chokepoints' && (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
+                  <th className="py-2.5 px-3.5 font-medium">关隘 / 津渡</th>
+                  <th className="py-2.5 px-3 font-medium">类型</th>
+                  <th className="py-2.5 px-3 font-medium">今地考据</th>
+                  <th className="py-2.5 px-3 font-medium text-right">经纬度</th>
+                  <th className="py-2.5 px-3 font-medium text-right">海拔</th>
+                  <th className="py-2.5 px-3 font-medium text-right">守军防御倍率</th>
+                  <th className="py-2.5 px-3 font-medium">锁控通道</th>
+                  <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1B2432]">
+                {filteredChokepoints.map((cp) => {
+                  const elev = sampleElevationAt(dem, cp.lon, cp.lat);
+                  const boundRoute = routes.find((r) => r.id === cp.controlsRouteId);
+                  const routeLabel = boundRoute
+                    ? `${settlementsById[boundRoute.from]?.name ?? ''} ⇄ ${settlementsById[boundRoute.to]?.name ?? ''}`
+                    : '未绑定';
+                  return (
+                    <tr
+                      key={cp.id}
+                      onClick={() => onJumpToChokepoint(cp.id)}
+                      className="hover:bg-[#172231] transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">{cp.name}</td>
+                      <td className="py-2.5 px-3 text-[#94A3B8]">
+                        {cp.kind === 'mountain_pass'
+                          ? '山脉关隘'
+                          : cp.kind === 'river_ford'
+                            ? '大河津渡'
+                            : '雄关城防'}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#94A3B8]">{cp.modernRef}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
+                        {cp.lon.toFixed(2)}°E, {cp.lat.toFixed(2)}°N
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {elev} m
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#E5A93B]">
+                        {cp.defenseBonus.toFixed(1)}×
+                      </td>
+                      <td className="py-2.5 px-3 text-[#CBD5E1]">{routeLabel}</td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <span className="inline-flex items-center gap-1 text-[#D99B26]">
+                          <MapPin className="w-3 h-3" />
+                          <span>校准</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+
+          {subTab === 'routes' && (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
+                  <th className="py-2.5 px-3.5 font-medium">战略通道</th>
+                  <th className="py-2.5 px-3 font-medium">路径类型</th>
+                  <th className="py-2.5 px-3 font-medium">途经关隘</th>
+                  <th className="py-2.5 px-3 font-medium text-right">测地距离</th>
+                  <th className="py-2.5 px-3 font-medium text-right">预估行军</th>
+                  <th className="py-2.5 px-3 font-medium text-right">沿途最高海拔</th>
+                  <th className="py-2.5 px-3 font-medium">备注</th>
+                  <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1B2432]">
+                {filteredRoutes.map((r) => {
+                  const a = settlementsById[r.from];
+                  const b = settlementsById[r.to];
+                  const m = computeRouteMetrics(r, settlementsById, dem, config);
+                  const cpNames = r.chokepointIds
+                    .map((cid) => chokepointsById[cid]?.name)
+                    .filter(Boolean)
+                    .join('、');
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => onJumpToRoute(r.id)}
+                      className="hover:bg-[#172231] transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">
+                        {a?.name} ⇄ {b?.name}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#94A3B8]">
+                        {r.routeType === 'official_road'
+                          ? '驰道官道'
+                          : r.routeType === 'mountain_trail'
+                            ? '山间栈道'
+                            : '水路航道'}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#E5A93B]">{cpNames || '—'}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {m.distanceKm} km
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {m.travelCost} 日
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
+                        {m.maxElevationM} m
+                      </td>
+                      <td className="py-2.5 px-3 text-[#7D8FA6]">{r.note || '—'}</td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <span className="inline-flex items-center gap-1 text-[#D99B26]">
+                          <MapPin className="w-3 h-3" />
+                          <span>查看</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
