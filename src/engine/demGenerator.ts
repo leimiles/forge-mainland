@@ -223,6 +223,31 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
     [118.67, 36.18, 0.30], // 穆陵关
   ];
 
+  // True China 2nd-to-3rd Step geographic boundary (太行山 → 伏牛山 → 巫山 → 雪峰山)
+  const step2BoundaryLon = (lat: number): number => {
+    if (lat >= 35.0) {
+      // 太行山北段 35°N(113.0°E) -> 41°N(116.2°E)
+      return 113.0 + ((lat - 35.0) / 6.0) * 3.2;
+    }
+    if (lat >= 31.0) {
+      // 伏牛/桐柏西缘到巫山 31°N(110.6°E) -> 35°N(113.0°E)
+      return 110.6 + ((lat - 31.0) / 4.0) * 2.4;
+    }
+    // 巫山到雪峰山 25.5°N(110.2°E) -> 31°N(110.6°E)
+    return 110.2 + ((lat - 25.5) / 5.5) * 0.4;
+  };
+
+  const smoothstep = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  const ridgedNoise = (x: number, y: number): number => {
+    const n1 = 1 - Math.abs(fbm(x, y) * 2 - 1);
+    const n2 = 1 - Math.abs(fbm(x * 2.1 + 11.4, y * 2.1 + 5.7) * 2 - 1);
+    return n1 * n1 * 0.68 + n2 * n2 * 0.32;
+  };
+
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
@@ -236,93 +261,108 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
         continue;
       }
 
-      // Base macro elevation: China's Three-Step Topographic Staircase
-      let elev = 45;
+      // Organic domain-warped coordinates so plateaus and mountain chains look natural instead of geometric
+      const warpX = (fbm(lon * 0.85 + 3.1, lat * 0.85 + 7.4) - 0.5) * 0.95;
+      const warpY = (fbm(lon * 0.85 + 19.7, lat * 0.85 + 13.2) - 0.5) * 0.85;
+      const wLon = lon + warpX;
+      const wLat = lat + warpY;
 
-      // 1st step edge: Western Sichuan / Qinghai-Tibet eastern margin
-      if (lon < 105.2) {
-        const t = Math.max(0, (105.2 - lon) / 3.4);
-        elev += t * t * 3400;
-      }
+      // 1. Base macro elevation: Continuous China Three-Step Topographic Staircase (西高东低)
+      // Third step eastern plains baseline (~35m - 90m)
+      let elev = 35 + fbm(lon * 1.4, lat * 1.4) * 55;
 
-      // 2nd step: Loess Plateau & Shanxi Plateau
-      elev += 1080 * gaussian2D(lon, lat, 108.4, 37.2, 3.6, 2.5);
-      elev += 920 * gaussian2D(lon, lat, 112.2, 37.4, 1.9, 2.3);
-      // Inner Mongolia / Yanbei highland
-      elev += 980 * gaussian2D(lon, lat, 114.5, 41.2, 4.5, 1.6);
-      // Yunnan-Guizhou / Western Hunan highland
-      elev += 1150 * gaussian2D(lon, lat, 106.2, 26.8, 3.4, 2.5);
-      elev += 680 * gaussian2D(lon, lat, 110.2, 27.5, 2.2, 2.1);
+      // Second step transition west of Taihang - Wushan - Xuefeng line (rises to ~1050m - 1450m plateau)
+      const boundary2 = step2BoundaryLon(wLat);
+      const step2Factor = smoothstep(boundary2 + 1.1, boundary2 - 1.4, wLon);
+      elev += step2Factor * (1020 + 260 * fbm(lon * 0.7, lat * 0.7));
 
-      // Major basins carved down cleanly
-      // Sichuan Basin
-      const sichuanMask = gaussian2D(lon, lat, 105.2, 30.4, 2.1, 1.35);
-      elev = elev * (1 - 0.72 * sichuanMask) + 340 * (0.72 * sichuanMask);
+      // First step edge: Western Sichuan / Qinghai-Tibet eastern margin (rises sharply to ~3200m - 4100m)
+      const step1Boundary = 104.2 + (wLat > 34 ? (wLat - 34) * 0.12 : (34 - wLat) * -0.08);
+      const step1Factor = smoothstep(step1Boundary + 0.9, step1Boundary - 2.2, wLon);
+      elev += step1Factor * (2250 + 680 * ridgedNoise(lon * 1.6, lat * 1.6));
 
-      // Guanzhong (Wei River) Basin
-      const guanzhongMask = gaussian2D(lon, lat, 108.7, 34.45, 1.8, 0.48);
-      elev = elev * (1 - 0.76 * guanzhongMask) + 370 * (0.76 * guanzhongMask);
+      // Gentle Inner Mongolia / Northern Yan highland shelf (north of 40°N)
+      elev += smoothstep(39.7, 41.4, wLat) * 620 * (1 - step2Factor * 0.5);
 
-      // Hanzhong Basin (between Qinling & Daba)
-      const hanzhongMask = gaussian2D(lon, lat, 107.2, 33.05, 1.15, 0.35);
-      elev = elev * (1 - 0.68 * hanzhongMask) + 490 * (0.68 * hanzhongMask);
+      // Southeast & Jiangnan rolling hills (south of Yangtze, east of 111°E)
+      const southHills =
+        smoothstep(30.6, 28.2, wLat) * smoothstep(110.5, 113.0, wLon) * (1 - step2Factor * 0.4);
+      elev += southHills * (340 + 420 * ridgedNoise(lon * 1.3, lat * 1.3));
 
-      // Fen River Valley (Jinyang - Anyi corridor)
-      const fenMask = gaussian2D(lon, lat, 112.1, 36.8, 0.55, 1.65);
-      elev = elev * (1 - 0.52 * fenMask) + 620 * (0.52 * fenMask);
+      // Shandong & Liaodong peninsular hills
+      elev += 380 * gaussian2D(wLon, wLat, 118.0, 36.1, 1.35, 0.75);
+      elev += 360 * gaussian2D(wLon, wLat, 122.7, 40.6, 1.2, 1.1);
+
+      // 2. Carve major historic basins cleanly into the 2nd step plateau
+      // Sichuan Basin (surrounded by Tibetan margin, Qinling/Daba, Wushan, Yungui)
+      const sichuanMask = gaussian2D(wLon, wLat, 105.4, 30.35, 2.05, 1.4);
+      elev = elev * (1 - 0.74 * sichuanMask) + 330 * (0.74 * sichuanMask);
+
+      // Guanzhong (Wei River) Plain
+      const guanzhongMask = gaussian2D(wLon, wLat, 108.8, 34.42, 1.75, 0.46);
+      elev = elev * (1 - 0.76 * guanzhongMask) + 360 * (0.76 * guanzhongMask);
+
+      // Hanzhong Basin (tucked between Qinling & Daba)
+      const hanzhongMask = gaussian2D(wLon, wLat, 107.2, 33.05, 1.1, 0.34);
+      elev = elev * (1 - 0.66 * hanzhongMask) + 480 * (0.66 * hanzhongMask);
+
+      // Fen River Valley (Jinyang - Anyi corridor inside Shanxi)
+      const fenMask = gaussian2D(wLon, wLat, 112.15, 36.75, 0.58, 1.65);
+      elev = elev * (1 - 0.48 * fenMask) + 640 * (0.48 * fenMask);
 
       // Nanyang Basin
-      const nanyangMask = gaussian2D(lon, lat, 112.5, 32.95, 0.95, 0.75);
-      elev = elev * (1 - 0.65 * nanyangMask) + 140 * (0.65 * nanyangMask);
+      const nanyangMask = gaussian2D(wLon, wLat, 112.5, 32.95, 0.95, 0.78);
+      elev = elev * (1 - 0.62 * nanyangMask) + 135 * (0.62 * nanyangMask);
 
-      // North China Plain & Yangtze-Huai Plain flattening
-      const ncpMask = gaussian2D(lon, lat, 116.2, 35.8, 2.8, 3.0);
-      elev *= 1 - 0.55 * ncpMask;
-      const yzPlainMask = gaussian2D(lon, lat, 117.4, 31.8, 3.2, 1.9);
-      elev *= 1 - 0.5 * yzPlainMask;
-
-      // Mountain Ridge Chains (also populate barrier intensity raster)
+      // 3. Domain-warped ridged mountain chains (max-blended so junctions never spike unnaturally)
       let barrierIntensity = 0;
+      let maxRidgeLift = 0;
+      const ridgeTexture = 0.55 + 0.65 * ridgedNoise(lon * 2.2, lat * 2.2);
+      const fineWarpLon = lon + (fbm(lon * 1.6 + 5.2, lat * 1.6 + 2.8) - 0.5) * 0.48;
+      const fineWarpLat = lat + (fbm(lon * 1.6 + 14.1, lat * 1.6 + 9.4) - 0.5) * 0.48;
+
       for (const ridge of MOUNTAIN_RIDGES) {
-        const dDeg = minDistToPolyline(lon, lat, ridge.points);
-        const radiusDeg = ridge.widthKm / 110;
-        if (dDeg < radiusDeg * 1.8) {
-          const factor = Math.exp(-(dDeg * dDeg) / (2 * radiusDeg * radiusDeg * 0.42));
-          elev += factor * ridge.barrierStrength * 1650;
-          barrierIntensity = Math.max(barrierIntensity, factor * ridge.barrierStrength);
+        const dDeg = minDistToPolyline(fineWarpLon, fineWarpLat, ridge.points);
+        const radiusDeg = (ridge.widthKm / 110) * 1.18;
+        if (dDeg < radiusDeg * 2.0) {
+          const baseFalloff = Math.exp(-(dDeg * dDeg) / (2 * radiusDeg * radiusDeg * 0.44));
+          // Keep barrier intensity smooth for Dijkstra while sculpting organic peaks for DEM elevation
+          barrierIntensity = Math.max(barrierIntensity, baseFalloff * ridge.barrierStrength);
+          const lift = baseFalloff * ridge.barrierStrength * 1280 * ridgeTexture;
+          if (lift > maxRidgeLift) maxRidgeLift = lift;
         }
       }
+      elev += maxRidgeLift;
 
       // Carve historic pass saddles subtly into mountain barriers
       for (const [plon, plat, prad] of passSaddles) {
         const d = Math.hypot(lon - plon, lat - plat);
         if (d < prad) {
           const dip = Math.exp(-(d * d) / (2 * prad * prad * 0.25));
-          elev *= 1 - 0.42 * dip;
+          elev *= 1 - 0.36 * dip;
           barrierIntensity *= 1 - 0.72 * dip;
         }
       }
 
-      // Subtle Liaodong hills
-      elev += 460 * gaussian2D(lon, lat, 122.8, 40.6, 1.1, 1.2);
-      // Jiangnan / Southeast hills
-      elev += 520 * gaussian2D(lon, lat, 117.5, 27.6, 2.6, 1.8);
-
-      // Organic fractal relief detail
-      const detail = (fbm(lon * 1.65, lat * 1.65) - 0.48) * (elev > 400 ? 340 : 85);
-      elev = Math.max(8, elev + detail);
+      // Multi-scale organic topographic texture across highlands & hills
+      const microRelief =
+        (ridgedNoise(lon * 3.1, lat * 3.1) - 0.38) * (elev > 600 ? 320 : elev > 200 ? 130 : 32);
+      elev = Math.max(8, elev + microRelief);
 
       elevation[idx] = elev;
       isMountainBarrier[idx] = Math.min(255, Math.round(barrierIntensity * 255));
 
-      // Check river corridor raster
+      // Check river corridor raster with gentle valley incision
       for (const river of activeRivers) {
         const dDeg = minDistToPolyline(lon, lat, river.points);
-        const rRad = (river.widthKm / 110) * 0.72;
-        if (dDeg <= rRad) {
-          isRiver[idx] = 1;
-          elevation[idx] = Math.max(5, elevation[idx] * 0.72);
-          break;
+        const rRad = (river.widthKm / 110) * 0.75;
+        if (dDeg <= rRad * 1.8) {
+          const valleyBlend = Math.exp(-(dDeg * dDeg) / (2 * rRad * rRad));
+          elevation[idx] = Math.max(5, elevation[idx] * (1 - 0.22 * valleyBlend));
+          if (dDeg <= rRad) {
+            isRiver[idx] = 1;
+            break;
+          }
         }
       }
 
@@ -392,6 +432,12 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
 }
 
 export function sampleElevationAt(dem: DEMGrid, lon: number, lat: number): number {
+  if (dem.hdVisual) {
+    const [gx, gy] = lonLatToGrid(lon, lat, dem.hdVisual.width, dem.hdVisual.height, dem.bounds);
+    const x = Math.max(0, Math.min(dem.hdVisual.width - 1, Math.round(gx)));
+    const y = Math.max(0, Math.min(dem.hdVisual.height - 1, Math.round(gy)));
+    return Math.round(dem.hdVisual.elevation[y * dem.hdVisual.width + x]);
+  }
   const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
   const x = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
   const y = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
@@ -401,3 +447,399 @@ export function sampleElevationAt(dem: DEMGrid, lon: number, lat: number): numbe
 export function getCoastlinePoints(usePaleoGeography: boolean): [number, number][] {
   return usePaleoGeography ? PALEO_COAST_POINTS : MODERN_COAST_POINTS;
 }
+
+export interface RawElevationRaster {
+  width: number;
+  height: number;
+  elevation: Float32Array; // meters, <= 0 is ocean
+  sourceLabel: string;
+}
+
+/**
+ * Loads the bundled real NASA SRTM / GMTED2010 Terrarium DEM PNG (720x564, EPSG:4326)
+ */
+export async function loadRealChinaSRTM(): Promise<RawElevationRaster> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Canvas 2D unavailable'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const elevation = new Float32Array(canvas.width * canvas.height);
+      for (let i = 0; i < elevation.length; i++) {
+        const p = i * 4;
+        const r = pixels[p];
+        const g = pixels[p + 1];
+        const b = pixels[p + 2];
+        elevation[i] = r * 256 + g + b / 256 - 32768;
+      }
+      resolve({
+        width: canvas.width,
+        height: canvas.height,
+        elevation,
+        sourceLabel: 'NASA SRTM + GMTED2010 真实卫星高程 (720×564)',
+      });
+    };
+    img.onerror = () => reject(new Error('无法加载真实 SRTM 高程底图'));
+    img.src = '/data/china_srtm_dem.png';
+  });
+}
+
+/**
+ * Decodes a user-uploaded DEM PNG (supports both Terrarium RGB and standard Grayscale 0-255 heightmaps)
+ */
+export async function decodeUploadedDEMImage(
+  file: File,
+  grayscaleMaxElevM = 4500
+): Promise<RawElevationRaster> {
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const targetW = 720;
+        const targetH = 564;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas 2D unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const pixels = ctx.getImageData(0, 0, targetW, targetH).data;
+
+        // Detect whether image is grayscale (R≈G≈B) or Terrarium RGB
+        let colorDiffAcc = 0;
+        const sampleCount = Math.min(2000, targetW * targetH);
+        const stride = Math.max(1, Math.floor((targetW * targetH) / sampleCount));
+        for (let i = 0; i < targetW * targetH; i += stride) {
+          const p = i * 4;
+          colorDiffAcc += Math.abs(pixels[p] - pixels[p + 1]) + Math.abs(pixels[p + 1] - pixels[p + 2]);
+        }
+        const isGrayscale = colorDiffAcc / sampleCount < 4;
+
+        const elevation = new Float32Array(targetW * targetH);
+        for (let i = 0; i < elevation.length; i++) {
+          const p = i * 4;
+          const r = pixels[p];
+          const g = pixels[p + 1];
+          const b = pixels[p + 2];
+          if (isGrayscale) {
+            // Treat pure black (<=2) as ocean (-20m), rest mapped linearly 0..grayscaleMaxElevM
+            elevation[i] = r <= 2 ? -20 : (r / 255) * grayscaleMaxElevM;
+          } else {
+            elevation[i] = r * 256 + g + b / 256 - 32768;
+          }
+        }
+        resolve({
+          width: targetW,
+          height: targetH,
+          elevation,
+          sourceLabel: `自定义导入 DEM · ${file.name} (${isGrayscale ? '灰度高度图' : 'Terrarium RGB'})`,
+        });
+      };
+      img.onerror = () => reject(new Error('图片读取失败，请上传 PNG 格式高度图'));
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Builds a dual-resolution DEMGrid from real satellite elevation raster:
+ * - Full 720x564 hdVisual for razor-sharp canyons, cliffs, watersheds, and hillshade
+ * - 240x188 analysis grid for <10ms real-time Cost-Weighted Voronoi with authentic DEM slope & ridge barriers
+ */
+export function buildDEMFromRaster(
+  raw: RawElevationRaster,
+  usePaleoGeography: boolean
+): DEMGrid {
+  const hdW = raw.width;
+  const hdH = raw.height;
+  const hdTotal = hdW * hdH;
+  const bounds = CHINA_BOUNDS;
+
+  const hdElevation = new Float32Array(raw.elevation);
+  const hdIsLand = new Uint8Array(hdTotal);
+  const hdSlope = new Float32Array(hdTotal);
+  const hdHillshade = new Uint8Array(hdTotal);
+
+  const paleoLandPoly = usePaleoGeography ? buildLandPolygon(PALEO_COAST_POINTS) : null;
+
+  // 1. Determine authentic ocean vs land mask via BFS flood-fill from open-sea map edges
+  // (Prevents inland depressions like Lake Taihu or low-lying Jiangsu/Tianjin flatlands from becoming ocean holes)
+  const isOcean = new Uint8Array(hdTotal);
+  const bfsQueue = new Int32Array(hdTotal);
+  let qHead = 0;
+  let qTail = 0;
+
+  const trySeedOcean = (x: number, y: number) => {
+    const idx = y * hdW + x;
+    if (isOcean[idx]) return;
+    if (hdElevation[idx] <= 0.6) {
+      isOcean[idx] = 1;
+      bfsQueue[qTail++] = idx;
+    }
+  };
+
+  for (let y = 0; y < hdH; y++) {
+    trySeedOcean(hdW - 1, y);
+  }
+  for (let x = Math.floor(hdW * 0.6); x < hdW; x++) {
+    trySeedOcean(x, hdH - 1);
+    trySeedOcean(x, 0);
+  }
+  // Also seed Bohai Sea interior center so Bohai is guaranteed connected even if Liaodong/Shandong nearly pinch
+  const [bohaiX, bohaiY] = lonLatToGrid(119.6, 38.6, hdW, hdH, bounds);
+  trySeedOcean(Math.round(bohaiX), Math.round(bohaiY));
+
+  while (qHead < qTail) {
+    const cur = bfsQueue[qHead++];
+    const cx = cur % hdW;
+    const cy = (cur - cx) / hdW;
+    if (cx > 0) {
+      const ni = cur - 1;
+      if (!isOcean[ni] && hdElevation[ni] <= 0.6) {
+        isOcean[ni] = 1;
+        bfsQueue[qTail++] = ni;
+      }
+    }
+    if (cx + 1 < hdW) {
+      const ni = cur + 1;
+      if (!isOcean[ni] && hdElevation[ni] <= 0.6) {
+        isOcean[ni] = 1;
+        bfsQueue[qTail++] = ni;
+      }
+    }
+    if (cy > 0) {
+      const ni = cur - hdW;
+      if (!isOcean[ni] && hdElevation[ni] <= 0.6) {
+        isOcean[ni] = 1;
+        bfsQueue[qTail++] = ni;
+      }
+    }
+    if (cy + 1 < hdH) {
+      const ni = cur + hdW;
+      if (!isOcean[ni] && hdElevation[ni] <= 0.6) {
+        isOcean[ni] = 1;
+        bfsQueue[qTail++] = ni;
+      }
+    }
+  }
+
+  for (let y = 0; y < hdH; y++) {
+    const lat = bounds.latMax - (y / (hdH - 1)) * (bounds.latMax - bounds.latMin);
+    for (let x = 0; x < hdW; x++) {
+      const idx = y * hdW + x;
+      const lon = bounds.lonMin + (x / (hdW - 1)) * (bounds.lonMax - bounds.lonMin);
+      let land = isOcean[idx] === 0;
+      let elev = hdElevation[idx];
+
+      // Apply historical ancient coastline recession along Bohai & Subei alluvial coast (<14m lowland)
+      if (land && paleoLandPoly && lon > 116.8 && elev < 14) {
+        if (!pointInPolygon(lon, lat, paleoLandPoly)) {
+          land = false;
+          elev = -12;
+          hdElevation[idx] = elev;
+        }
+      }
+
+      if (land && elev < 2) {
+        hdElevation[idx] = 2;
+      }
+      hdIsLand[idx] = land ? 1 : 0;
+    }
+  }
+
+  // 2. Compute multi-directional crisp Lambertian Hillshade & true topographic slope at full 720x564
+  // Pixel spacing at 720x564 is ~2.75 km -> vertical exaggeration ~3.2x brings out real canyons & cliffs
+  const cellScaleM = 580;
+  const sun1X = -0.60, sun1Y = -0.58, sun1Z = 0.55; // NW primary light
+  const sun2X = -0.22, sun2Y = -0.78, sun2Z = 0.58; // NNW fill light for subtle valley readability
+
+  for (let y = 0; y < hdH; y++) {
+    for (let x = 0; x < hdW; x++) {
+      const idx = y * hdW + x;
+      if (!hdIsLand[idx]) {
+        hdSlope[idx] = 0;
+        hdHillshade[idx] = 92;
+        continue;
+      }
+
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(hdW - 1, x + 1);
+      const ym = Math.max(0, y - 1);
+      const yp = Math.min(hdH - 1, y + 1);
+
+      const dzdx = (hdElevation[y * hdW + xp] - hdElevation[y * hdW + xm]) / (2 * cellScaleM);
+      const dzdy = (hdElevation[yp * hdW + x] - hdElevation[ym * hdW + x]) / (2 * cellScaleM);
+
+      const grad = Math.hypot(dzdx, dzdy);
+      hdSlope[idx] = Math.min(1, grad / 1.35);
+
+      const invLen = 1 / Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
+      const nx = -dzdx * invLen;
+      const ny = -dzdy * invLen;
+      const nz = invLen;
+
+      const d1 = Math.max(0.1, Math.min(1, nx * sun1X + ny * sun1Y + nz * sun1Z));
+      const d2 = Math.max(0.1, Math.min(1, nx * sun2X + ny * sun2Y + nz * sun2Z));
+      const shade = d1 * 0.72 + d2 * 0.28;
+      hdHillshade[idx] = Math.round(shade * 255);
+    }
+  }
+
+  // 3. Downsample cleanly to 240x188 analysis grid for real-time Dijkstra Voronoi
+  const width = DEM_WIDTH;
+  const height = DEM_HEIGHT;
+  const total = width * height;
+
+  const elevation = new Float32Array(total);
+  const isLand = new Uint8Array(total);
+  const isRiver = new Uint8Array(total);
+  const isMountainBarrier = new Uint8Array(total);
+  const slope = new Float32Array(total);
+  const hillshade = new Uint8Array(total);
+
+  const activeRivers = getActiveRivers(usePaleoGeography);
+
+  // Calibrated real SRTM mountain pass corridors so narrow 200m canyons are not smeared shut during 3x3 downsampling
+  const calibratedPasses: [number, number, number][] = [
+    [110.88, 34.67, 0.24], // 函谷关
+    [110.61, 33.63, 0.22], // 武关
+    [107.09, 34.34, 0.22], // 大散关
+    [105.56, 32.21, 0.22], // 剑门关
+    [114.01, 38.03, 0.22], // 井陉关
+    [116.09, 40.27, 0.22], // 居庸关
+    [114.05, 31.83, 0.22], // 冥阨塞
+    [118.67, 36.18, 0.20], // 穆陵关
+    [110.72, 30.95, 0.24], // 捍关 / 长江三峡
+  ];
+
+  for (let y = 0; y < height; y++) {
+    const sy0 = Math.floor((y / height) * hdH);
+    const sy1 = Math.min(hdH, Math.max(sy0 + 1, Math.floor(((y + 1) / height) * hdH)));
+
+    for (let x = 0; x < width; x++) {
+      const sx0 = Math.floor((x / width) * hdW);
+      const sx1 = Math.min(hdW, Math.max(sx0 + 1, Math.floor(((x + 1) / width) * hdW)));
+
+      let landPx = 0;
+      let countPx = 0;
+      let elevSum = 0;
+      let minElev = 9999;
+      let maxElev = -9999;
+      let slopeSum = 0;
+      let maxSlope = 0;
+      let shadeSum = 0;
+
+      for (let sy = sy0; sy < sy1; sy++) {
+        for (let sx = sx0; sx < sx1; sx++) {
+          const hIdx = sy * hdW + sx;
+          countPx++;
+          if (hdIsLand[hIdx]) landPx++;
+          const e = hdElevation[hIdx];
+          elevSum += e;
+          if (e < minElev) minElev = e;
+          if (e > maxElev) maxElev = e;
+          slopeSum += hdSlope[hIdx];
+          if (hdSlope[hIdx] > maxSlope) maxSlope = hdSlope[hIdx];
+          shadeSum += hdHillshade[hIdx];
+        }
+      }
+
+      const idx = y * width + x;
+      const land = landPx * 2 >= countPx;
+      isLand[idx] = land ? 1 : 0;
+      const avgElev = elevSum / Math.max(1, countPx);
+      const avgSlope = slopeSum / Math.max(1, countPx);
+      const blendedSlope = avgSlope * 0.65 + maxSlope * 0.35;
+      elevation[idx] = land ? Math.max(1, avgElev) : Math.min(-5, avgElev);
+      slope[idx] = blendedSlope;
+      hillshade[idx] = Math.round(shadeSum / Math.max(1, countPx));
+
+      if (!land) continue;
+
+      // Derive authentic mountain barrier directly from real SRTM ruggedness (slope + local relief + alpine altitude)
+      // Flat high-altitude basins (e.g. 上党 940m, 晋阳 770m) stay navigable while steep ridges form sharp barriers.
+      const localRelief = Math.max(0, maxElev - minElev);
+      const reliefBarrier = Math.max(0, Math.min(1, (localRelief - 260) / 850));
+      const slopeBarrier = Math.max(0, Math.min(1, (blendedSlope - 0.13) / 0.46));
+      const alpineBarrier = Math.max(0, Math.min(1, (avgElev - 1350) / 1750));
+      let realBarrier = Math.min(1, slopeBarrier * 0.62 + reliefBarrier * 0.45 + alpineBarrier * 0.48);
+
+      const [lon, lat] = gridToLonLat(x, y, width, height, bounds);
+
+      // Preserve sub-pixel gorge passability at calibrated historical passes
+      for (const [plon, plat, prad] of calibratedPasses) {
+        const d = Math.hypot(lon - plon, lat - plat);
+        if (d < prad) {
+          const dip = Math.exp(-(d * d) / (2 * prad * prad * 0.25));
+          realBarrier *= 1 - 0.65 * dip;
+          slope[idx] *= 1 - 0.45 * dip;
+        }
+      }
+
+      isMountainBarrier[idx] = Math.round(realBarrier * 255);
+
+      // Historical river corridor raster
+      for (const river of activeRivers) {
+        const dDeg = minDistToPolyline(lon, lat, river.points);
+        const rRad = (river.widthKm / 110) * 0.72;
+        if (dDeg <= rRad) {
+          isRiver[idx] = 1;
+          // Major river canyons remain valleys rather than impassable mountain peaks
+          isMountainBarrier[idx] = Math.round(isMountainBarrier[idx] * 0.5);
+          break;
+        }
+      }
+
+      // Ancient marshes & lakes raster
+      for (const marsh of MARSH_ZONES) {
+        if (marsh.paleoOnly && !usePaleoGeography) continue;
+        const rad = (marsh.angleDeg * Math.PI) / 180;
+        const dx = lon - marsh.lon;
+        const dy = lat - marsh.lat;
+        const rx = dx * Math.cos(rad) + dy * Math.sin(rad);
+        const ry = -dx * Math.sin(rad) + dy * Math.cos(rad);
+        if ((rx * rx) / (marsh.rx * marsh.rx) + (ry * ry) / (marsh.ry * marsh.ry) <= 1.0) {
+          isRiver[idx] = 1;
+        }
+      }
+    }
+  }
+
+  return {
+    width,
+    height,
+    bounds,
+    elevation,
+    isLand,
+    isRiver,
+    isMountainBarrier,
+    slope,
+    hillshade,
+    isRealSatellite: true,
+    sourceLabel: raw.sourceLabel,
+    hdVisual: {
+      width: hdW,
+      height: hdH,
+      elevation: hdElevation,
+      isLand: hdIsLand,
+      hillshade: hdHillshade,
+      slope: hdSlope,
+    },
+  };
+}
+

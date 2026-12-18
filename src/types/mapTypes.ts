@@ -1,4 +1,4 @@
-export type EraId = 'warring_mid' | 'warring_late' | 'spring_autumn';
+export type EraId = 'fenghuo_zhuhou' | 'sanjia_fenjin' | 'zhanguo_qixiong';
 
 export type FactionId =
   | 'qin'
@@ -14,7 +14,10 @@ export type FactionId =
   | 'shu'
   | 'wu'
   | 'yue'
-  | 'jin';
+  | 'jin'
+  | 'zheng'
+  | 'chen'
+  | 'wey';
 
 export type SettlementTier = 'imperial' | 'capital' | 'fortress' | 'town';
 
@@ -148,6 +151,15 @@ export interface TerritoryStats {
   adjacencies: TerritoryAdjacency[];
 }
 
+export interface HDVisualDEM {
+  width: number;
+  height: number;
+  elevation: Float32Array;
+  isLand: Uint8Array;
+  hillshade: Uint8Array;
+  slope: Float32Array;
+}
+
 export interface DEMGrid {
   width: number;
   height: number;
@@ -158,6 +170,9 @@ export interface DEMGrid {
   isMountainBarrier: Uint8Array; // 0-255 mountain barrier intensity
   slope: Float32Array; // normalized slope 0..1
   hillshade: Uint8Array; // 0..255
+  isRealSatellite?: boolean;
+  sourceLabel?: string;
+  hdVisual?: HDVisualDEM;
 }
 
 export interface VoronoiResult {

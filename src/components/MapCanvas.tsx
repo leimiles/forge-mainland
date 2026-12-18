@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minus, Plus } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Minus, Mountain, Plus } from 'lucide-react';
 import {
   CHINA_BOUNDS,
   FACTIONS,
@@ -11,6 +11,7 @@ import {
   Chokepoint,
   DEMGrid,
   EraId,
+  FactionId,
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
@@ -59,14 +60,39 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+function lerpColor(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number
+): [number, number, number] {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
+// High-clarity cartographic hypsometric ramp highlighting China's Three-Step Staircase (西高东低)
 function hypsometricColor(elev: number): [number, number, number] {
-  if (elev < 0) return [12, 24, 38];
-  if (elev < 120) return [42, 62, 54]; // lowland plains
-  if (elev < 380) return [58, 76, 58]; // basins / piedmont
-  if (elev < 850) return [88, 86, 62]; // hills / loess
-  if (elev < 1450) return [114, 96, 72]; // highlands
-  if (elev < 2200) return [134, 114, 94]; // high mountains
-  return [168, 158, 148]; // alpine ridges
+  if (elev < 0) return [11, 23, 38];
+  const stops: [number, [number, number, number]][] = [
+    [0, [34, 76, 62]],      // 东海/华北与江汉平原 (第三阶梯 <200m)
+    [220, [62, 102, 70]],   // 盆地与冲积平原边缘
+    [600, [118, 114, 72]],  // 丘陵与河谷过渡带
+    [1150, [158, 118, 68]], // 黄土/山西/云贵高原 (第二阶梯)
+    [1900, [168, 98, 64]],  // 秦岭/太行/大巴山脊
+    [2800, [196, 178, 160]],// 川西高原/横断山脉 (第一阶梯边缘)
+    [3800, [230, 226, 222]],// 高寒雪峰
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [e0, c0] = stops[i];
+    const [e1, c1] = stops[i + 1];
+    if (elev <= e1) {
+      return lerpColor(c0, c1, (elev - e0) / (e1 - e0));
+    }
+  }
+  return stops[stops.length - 1][1];
 }
 
 function costHeatmapColor(cost: number): [number, number, number] {
@@ -135,6 +161,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [connectStartId, setConnectStartId] = useState<string | null>(null);
+  const [showProfile, setShowProfile] = useState(true);
+  const [profileLat, setProfileLat] = useState(31.0);
   const [hoverInfo, setHoverInfo] = useState<{
     lon: number;
     lat: number;
@@ -210,34 +238,52 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return [wx, wy];
   };
 
-  // Paint the offscreen 240x188 DEM + Voronoi raster into the rasterCanvas
+  // Paint the offscreen DEM + Voronoi raster into rasterCanvas (uses full 720x564 HD SRTM when available!)
   useEffect(() => {
     const canvas = rasterCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const { width, height } = dem;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
+    const useHD = Boolean(dem.hdVisual) && (renderMode === 'hybrid' || renderMode === 'dem');
+    const visW = useHD ? dem.hdVisual!.width : dem.width;
+    const visH = useHD ? dem.hdVisual!.height : dem.height;
+    const vW = dem.width;
+    const vH = dem.height;
+
+    if (canvas.width !== visW || canvas.height !== visH) {
+      canvas.width = visW;
+      canvas.height = visH;
     }
 
-    const img = ctx.createImageData(width, height);
+    const img = ctx.createImageData(visW, visH);
     const data = img.data;
 
     const factionRgbByOwner = settlements.map((s) => hexToRgb(FACTIONS[s.factionByEra[era]].color));
+    const factionIdByOwner = settlements.map((s) => s.factionByEra[era]);
     const selectedOwnerIdx =
       selected?.kind === 'settlement'
         ? settlements.findIndex((s) => s.id === selected.id)
         : -1;
 
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
+    const elevArr = useHD ? dem.hdVisual!.elevation : dem.elevation;
+    const landArr = useHD ? dem.hdVisual!.isLand : dem.isLand;
+    const shadeArr = useHD ? dem.hdVisual!.hillshade : dem.hillshade;
+    const scaleX = vW / visW;
+    const scaleY = vH / visH;
+
+    for (let y = 0; y < visH; y++) {
+      const vy = Math.min(vH - 1, Math.floor(y * scaleY));
+      const vRow = vy * vW;
+      const hRow = y * visW;
+
+      for (let x = 0; x < visW; x++) {
+        const idx = hRow + x;
         const p = idx * 4;
-        const isLand = dem.isLand[idx] === 1;
-        const owner = voronoi.ownerIndex[idx];
+        const vx = Math.min(vW - 1, Math.floor(x * scaleX));
+        const vIdx = vRow + vx;
+        const isLand = landArr[idx] === 1;
+        const owner = voronoi.ownerIndex[vIdx];
 
         if (renderMode === 'province_id') {
           if (!isLand || owner < 0) {
@@ -257,8 +303,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }
 
         if (renderMode === 'cost') {
-          const [r, g, b] = costHeatmapColor(voronoi.costField[idx]);
-          const borderDim = layers.voronoiBorders && voronoi.borderMask[idx] ? 0.55 : 1;
+          const [r, g, b] = costHeatmapColor(voronoi.costField[vIdx]);
+          const borderDim = (layers.settlements || layers.voronoiFill) && voronoi.borderMask[vIdx] ? 0.55 : 1;
           data[p] = Math.round(r * borderDim);
           data[p + 1] = Math.round(g * borderDim);
           data[p + 2] = Math.round(b * borderDim);
@@ -266,23 +312,24 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           continue;
         }
 
-        // Base DEM or Hybrid rendering
+        // Base DEM or Hybrid rendering (720x564 HD real SRTM!)
         if (!isLand) {
-          // Subtle bathymetry tone
-          data[p] = 11;
-          data[p + 1] = 22;
-          data[p + 2] = 35;
+          // Subtle bathymetry shading from real underwater elevation
+          const depth = Math.min(1, Math.max(0, -elevArr[idx] / 120));
+          data[p] = Math.round(14 - depth * 5);
+          data[p + 1] = Math.round(28 - depth * 9);
+          data[p + 2] = Math.round(44 - depth * 12);
           data[p + 3] = 255;
           continue;
         }
 
-        const elev = dem.elevation[idx];
-        const shade = dem.hillshade[idx] / 255;
+        const elev = elevArr[idx];
+        const shade = shadeArr[idx] / 255;
         let [r, g, b] = layers.dem ? hypsometricColor(elev) : [34, 44, 56];
 
-        // Apply Lambertian hillshade modulation
+        // Apply crisp Lambertian hillshade modulation
         if (layers.dem) {
-          const shadeFactor = 0.58 + shade * 0.68;
+          const shadeFactor = 0.46 + shade * 0.88;
           r *= shadeFactor;
           g *= shadeFactor;
           b *= shadeFactor;
@@ -291,42 +338,71 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         // Contour elevation intervals (every 400m)
         if (layers.contours && x > 0 && y > 0) {
           const band = Math.floor(elev / 400);
-          const bandL = Math.floor(dem.elevation[idx - 1] / 400);
-          const bandU = Math.floor(dem.elevation[idx - width] / 400);
+          const bandL = Math.floor(elevArr[idx - 1] / 400);
+          const bandU = Math.floor(elevArr[idx - visW] / 400);
           if (band !== bandL || band !== bandU) {
-            r *= 0.78;
-            g *= 0.78;
-            b *= 0.78;
+            r *= 0.72;
+            g *= 0.72;
+            b *= 0.72;
           }
         }
 
         // Blend Faction Voronoi Fill in hybrid mode
         if (renderMode === 'hybrid' && layers.voronoiFill && owner >= 0) {
           const [fr, fg, fb] = factionRgbByOwner[owner];
-          const alpha = owner === selectedOwnerIdx ? 0.56 : 0.36;
+          const alpha = owner === selectedOwnerIdx ? 0.52 : 0.34;
           r = r * (1 - alpha) + fr * alpha;
           g = g * (1 - alpha) + fg * alpha;
           b = b * (1 - alpha) + fb * alpha;
         }
 
         // Subtle water/marsh tint on raster if rivers layer is enabled
-        if (layers.rivers && dem.isRiver[idx]) {
-          r = r * 0.45 + 30 * 0.55;
-          g = g * 0.45 + 78 * 0.55;
-          b = b * 0.45 + 112 * 0.55;
+        if (layers.rivers && dem.isRiver[vIdx]) {
+          r = r * 0.52 + 28 * 0.48;
+          g = g * 0.52 + 78 * 0.48;
+          b = b * 0.52 + 114 * 0.48;
         }
 
-        // Crisp territory boundary pixel line
-        if (layers.voronoiBorders && voronoi.borderMask[idx] && owner >= 0) {
-          const isSelectedBorder = owner === selectedOwnerIdx;
-          if (isSelectedBorder) {
-            r = 232;
-            g = 178;
-            b = 64;
-          } else {
-            r = r * 0.42 + 205 * 0.58;
-            g = g * 0.42 + 218 * 0.58;
-            b = b * 0.42 + 232 * 0.58;
+        // Crisp 1-2px National Borders vs City Territory Borders at HD resolution
+        if (owner >= 0 && (layers.settlements || layers.voronoiFill)) {
+          const rightVx = Math.min(vW - 1, Math.floor((x + 1) * scaleX));
+          const downVy = Math.min(vH - 1, Math.floor((y + 1) * scaleY));
+          const leftVx = Math.max(0, Math.floor((x - 1) * scaleX));
+          const upVy = Math.max(0, Math.floor((y - 1) * scaleY));
+
+          const nR = voronoi.ownerIndex[vy * vW + rightVx];
+          const nD = voronoi.ownerIndex[downVy * vW + vx];
+          const nL = voronoi.ownerIndex[vy * vW + leftVx];
+          const nU = voronoi.ownerIndex[upVy * vW + vx];
+
+          const isDiff =
+            (nR >= 0 && nR !== owner) ||
+            (nD >= 0 && nD !== owner) ||
+            (nL >= 0 && nL !== owner) ||
+            (nU >= 0 && nU !== owner);
+
+          if (isDiff) {
+            const myFaction = factionIdByOwner[owner];
+            const isNationalBorder =
+              (nR >= 0 && nR !== owner && factionIdByOwner[nR] !== myFaction) ||
+              (nD >= 0 && nD !== owner && factionIdByOwner[nD] !== myFaction) ||
+              (nL >= 0 && nL !== owner && factionIdByOwner[nL] !== myFaction) ||
+              (nU >= 0 && nU !== owner && factionIdByOwner[nU] !== myFaction);
+
+            const isSelectedBorder = layers.settlements && owner === selectedOwnerIdx;
+            if (isSelectedBorder) {
+              r = 240;
+              g = 186;
+              b = 68;
+            } else if (isNationalBorder && layers.voronoiFill) {
+              r = r * 0.22 + 242 * 0.78;
+              g = g * 0.22 + 228 * 0.78;
+              b = b * 0.22 + 190 * 0.78;
+            } else if (layers.settlements) {
+              r = r * 0.56 + 196 * 0.44;
+              g = g * 0.56 + 212 * 0.44;
+              b = b * 0.56 + 230 * 0.44;
+            }
           }
         }
 
@@ -354,6 +430,133 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const pts = getCoastlinePoints(config.usePaleoGeography);
     return pts.map(([lon, lat]) => lonLatToWorld(lon, lat).join(',')).join(' ');
   }, [config.usePaleoGeography]);
+
+  // Compute the largest contiguous territory centroid for each active faction (Paradox/Total War style country labels)
+  const factionLabels = useMemo(() => {
+    const { width, height, ownerIndex } = voronoi;
+    const total = width * height;
+    const factionIds: FactionId[] = Object.keys(FACTIONS) as FactionId[];
+    const factionIndexMap = new Map<FactionId, number>();
+    factionIds.forEach((fid, idx) => factionIndexMap.set(fid, idx));
+
+    const pixelFaction = new Int16Array(total);
+    pixelFaction.fill(-1);
+    for (let i = 0; i < total; i++) {
+      const o = ownerIndex[i];
+      if (o >= 0 && settlements[o]) {
+        const fi = factionIndexMap.get(settlements[o].factionByEra[era]);
+        if (fi !== undefined) pixelFaction[i] = fi;
+      }
+    }
+
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    const bestByFaction = new Map<
+      FactionId,
+      { count: number; sumX: number; sumY: number; minX: number; maxX: number }
+    >();
+
+    for (let i = 0; i < total; i++) {
+      const fi = pixelFaction[i];
+      if (fi < 0 || visited[i]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = i;
+      visited[i] = 1;
+
+      let count = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let minX = width;
+      let maxX = 0;
+
+      while (head < tail) {
+        const cur = queue[head++];
+        const cx = cur % width;
+        const cy = (cur - cx) / width;
+        count++;
+        sumX += cx;
+        sumY += cy;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+
+        const neighbors = [
+          cx + 1 < width ? cur + 1 : -1,
+          cx - 1 >= 0 ? cur - 1 : -1,
+          cy + 1 < height ? cur + width : -1,
+          cy - 1 >= 0 ? cur - width : -1,
+        ];
+        for (const n of neighbors) {
+          if (n >= 0 && !visited[n] && pixelFaction[n] === fi) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+
+      const fid = factionIds[fi];
+      const existing = bestByFaction.get(fid);
+      if (!existing || count > existing.count) {
+        bestByFaction.set(fid, { count, sumX, sumY, minX, maxX });
+      }
+    }
+
+    const results: {
+      factionId: FactionId;
+      name: string;
+      x: number;
+      y: number;
+      fontSize: number;
+      color: string;
+    }[] = [];
+
+    for (const [fid, comp] of bestByFaction.entries()) {
+      if (comp.count < 40) continue;
+      const gx = comp.sumX / comp.count;
+      const gy = comp.sumY / comp.count;
+      const wx = (gx / (width - 1)) * WORLD_W;
+      const wy = (gy / (height - 1)) * WORLD_H;
+      const spanPx = ((comp.maxX - comp.minX) / width) * WORLD_W;
+      const sizeFromArea = Math.sqrt(comp.count) * 0.42;
+      const fontSize = Math.max(13, Math.min(27, Math.min(sizeFromArea, spanPx * 0.32)));
+      const info = FACTIONS[fid];
+      results.push({
+        factionId: fid,
+        name: info.name,
+        x: wx,
+        y: wy,
+        fontSize,
+        color: info.textColor,
+      });
+    }
+
+    return results;
+  }, [voronoi, settlements, era]);
+
+  // Sample West-to-East DEM elevation profile along selected latitude (uses full HD SRTM when loaded)
+  const elevationProfile = useMemo(() => {
+    const srcW = dem.hdVisual ? dem.hdVisual.width : dem.width;
+    const srcH = dem.hdVisual ? dem.hdVisual.height : dem.height;
+    const srcElev = dem.hdVisual ? dem.hdVisual.elevation : dem.elevation;
+    const srcLand = dem.hdVisual ? dem.hdVisual.isLand : dem.isLand;
+
+    const [, gy] = lonLatToGrid(110, profileLat, srcW, srcH, dem.bounds);
+    const y = Math.max(0, Math.min(srcH - 1, Math.round(gy)));
+    const samples: { lon: number; elev: number }[] = [];
+    const step = Math.max(1, Math.floor(srcW / 180));
+    let maxE = 1000;
+    for (let x = 0; x < srcW; x += step) {
+      const idx = y * srcW + x;
+      const e = srcLand[idx] ? srcElev[idx] : 0;
+      const lon =
+        CHINA_BOUNDS.lonMin + (x / (srcW - 1)) * (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin);
+      samples.push({ lon, elev: Math.max(0, e) });
+      if (e > maxE) maxE = e;
+    }
+    const maxScale = Math.max(3200, Math.ceil(maxE / 500) * 500);
+    return { samples, maxScale };
+  }, [dem, profileLat]);
 
   // Precompute optional RTK11-style hex grid lines
   const hexPaths = useMemo(() => {
@@ -446,11 +649,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const iy = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
       const idx = iy * dem.width + ix;
       const owner = voronoi.ownerIndex[idx];
+
+      let exactElev = Math.round(dem.elevation[idx]);
+      let exactLand = dem.isLand[idx] === 1;
+      if (dem.hdVisual) {
+        const [hx, hy] = lonLatToGrid(lon, lat, dem.hdVisual.width, dem.hdVisual.height, dem.bounds);
+        const hix = Math.max(0, Math.min(dem.hdVisual.width - 1, Math.round(hx)));
+        const hiy = Math.max(0, Math.min(dem.hdVisual.height - 1, Math.round(hy)));
+        const hIdx = hiy * dem.hdVisual.width + hix;
+        exactElev = Math.round(dem.hdVisual.elevation[hIdx]);
+        exactLand = dem.hdVisual.isLand[hIdx] === 1;
+      }
+
       setHoverInfo({
         lon,
         lat,
-        elev: Math.round(dem.elevation[idx]),
-        ownerName: dem.isLand[idx] ? (owner >= 0 ? settlements[owner].name : '无归属') : '海域',
+        elev: exactLand ? exactElev : -1,
+        ownerName: exactLand ? (owner >= 0 ? settlements[owner].name : '无归属') : '海域',
         cost: Number(voronoi.costField[idx].toFixed(1)),
       });
     } else {
@@ -654,15 +869,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             );
           })}
 
-          {/* Coastline Stroke */}
-          <polyline
-            points={coastPointsStr}
-            fill="none"
-            stroke="#5C7C99"
-            strokeOpacity={0.55}
-            strokeWidth={1.1 / Math.sqrt(zoom)}
-            className="pointer-events-none"
-          />
+          {/* Synthetic coastline stroke only needed when real satellite DEM is not loaded */}
+          {!dem.isRealSatellite && (
+            <polyline
+              points={coastPointsStr}
+              fill="none"
+              stroke="#5C7C99"
+              strokeOpacity={0.55}
+              strokeWidth={1.1 / Math.sqrt(zoom)}
+              className="pointer-events-none"
+            />
+          )}
 
           {/* Optional RTK11 Hex Grid Reference Overlay */}
           {layers.hexGrid && (
@@ -732,7 +949,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Mountain Barrier Ridges */}
+          {/* Mountain Range Labels (omit crude dashed lines when real SRTM satellite DEM is active) */}
           {layers.mountains &&
             MOUNTAIN_RIDGES.map((ridge) => {
               const pts = ridge.points.map(([lon, lat]) => lonLatToWorld(lon, lat).join(',')).join(' ');
@@ -740,15 +957,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               const [mx, my] = lonLatToWorld(mid[0], mid[1]);
               return (
                 <g key={ridge.id} className="pointer-events-none">
-                  <polyline
-                    points={pts}
-                    fill="none"
-                    stroke="#C7A97E"
-                    strokeOpacity={0.48}
-                    strokeWidth={2.0 / Math.sqrt(zoom)}
-                    strokeDasharray="5 4"
-                    strokeLinecap="round"
-                  />
+                  {!dem.isRealSatellite && (
+                    <polyline
+                      points={pts}
+                      fill="none"
+                      stroke="#C7A97E"
+                      strokeOpacity={0.48}
+                      strokeWidth={2.0 / Math.sqrt(zoom)}
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                    />
+                  )}
                   <text
                     x={mx}
                     y={my - 5 / Math.sqrt(zoom)}
@@ -877,6 +1096,39 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
+          {/* Grand-Strategy Faction / Country Name Labels (tied to 势力与国界 layer) */}
+          {layers.voronoiFill && (renderMode === 'hybrid' || renderMode === 'province_id') && (
+            <g className="pointer-events-none">
+              {factionLabels.map((fl) => {
+                const scaledSize = fl.fontSize / Math.pow(zoom, 0.35);
+                const opacity = layers.settlements ? 0.44 : 0.92;
+                return (
+                  <text
+                    key={fl.factionId}
+                    x={fl.x}
+                    y={fl.y}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={fl.color}
+                    fillOpacity={opacity}
+                    fontSize={scaledSize}
+                    fontWeight={700}
+                    letterSpacing={scaledSize * 0.22}
+                    style={{
+                      paintOrder: 'stroke',
+                      stroke: '#090F16',
+                      strokeOpacity: layers.settlements ? 0.42 : 0.85,
+                      strokeWidth: (layers.settlements ? 2.6 : 4.2) / Math.sqrt(zoom),
+                      strokeLinejoin: 'round',
+                    }}
+                  >
+                    {fl.name}
+                  </text>
+                );
+              })}
+            </g>
+          )}
+
           {/* Settlements (城池 / 都城) */}
           {layers.settlements &&
             settlements.map((st) => {
@@ -947,7 +1199,205 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 </g>
               );
             })}
+
+          {/* West-to-East Cross-Section Slice Indicator Line */}
+          {showProfile && (
+            <g className="pointer-events-none">
+              {(() => {
+                const [, py] = lonLatToWorld(110, profileLat);
+                return (
+                  <>
+                    <line
+                      x1={0}
+                      y1={py}
+                      x2={WORLD_W}
+                      y2={py}
+                      stroke="#F2B84B"
+                      strokeOpacity={0.75}
+                      strokeWidth={1.3 / Math.sqrt(zoom)}
+                      strokeDasharray="6 4"
+                    />
+                    <text
+                      x={12}
+                      y={py - 5 / Math.sqrt(zoom)}
+                      fill="#F2B84B"
+                      fontSize={9 / Math.sqrt(zoom)}
+                      fontFamily="JetBrains Mono, monospace"
+                      style={{
+                        paintOrder: 'stroke',
+                        stroke: '#090F16',
+                        strokeWidth: 2.5 / Math.sqrt(zoom),
+                      }}
+                    >
+                      剖面线 {profileLat.toFixed(1)}°N（西 → 东）
+                    </text>
+                  </>
+                );
+              })()}
+            </g>
+          )}
         </svg>
+      </div>
+
+      {/* Top-Left Hypsometric Elevation Legend & Real DEM Source Attribution */}
+      {(renderMode === 'hybrid' || renderMode === 'dem') && layers.dem && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-3 px-3 py-2 bg-[#0D141C]/90 border border-[#243040] rounded-md pointer-events-auto"
+        >
+          <div className="flex items-center justify-between gap-4 text-[10px] text-[#94A3B8] mb-1">
+            <span>海拔阶梯（西高东低）</span>
+            <span className="font-mono text-[#CBD5E1]">米 (m)</span>
+          </div>
+          <div
+            className="w-48 h-2 rounded-sm"
+            style={{
+              background:
+                'linear-gradient(90deg, rgb(34,76,62) 0%, rgb(62,102,70) 18%, rgb(118,114,72) 38%, rgb(158,118,68) 60%, rgb(168,98,64) 78%, rgb(225,220,215) 100%)',
+            }}
+          />
+          <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#7D8FA6] mt-1">
+            <span>0</span>
+            <span>500</span>
+            <span>1500</span>
+            <span>3000+</span>
+          </div>
+          {dem.sourceLabel && (
+            <div className="mt-1.5 pt-1.5 border-t border-[#1E293B] text-[10px] text-[#94A3B8] max-w-[215px] truncate">
+              {dem.sourceLabel}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Top-Right Interactive West-to-East Elevation Cross-Section Widget */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-3 right-3 w-[290px] bg-[#0D141C]/92 border border-[#243040] rounded-md shadow-lg pointer-events-auto overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setShowProfile((v) => !v)}
+          className="w-full px-3 py-2 flex items-center justify-between text-xs text-[#E6EDF3] hover:bg-[#151F2C] transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5 font-medium">
+            <Mountain className="w-3.5 h-3.5 text-[#D99B26]" />
+            <span>东西向海拔剖面（三级阶梯）</span>
+          </span>
+          {showProfile ? (
+            <ChevronUp className="w-3.5 h-3.5 text-[#8B9BB0]" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 text-[#8B9BB0]" />
+          )}
+        </button>
+
+        {showProfile && (
+          <div className="px-3 pb-3 pt-1 border-t border-[#1E293B] flex flex-col gap-2">
+            {/* Preset classic latitude slices */}
+            <div className="grid grid-cols-3 gap-1">
+              {[
+                { lat: 31.0, label: '31°N 川江' },
+                { lat: 34.4, label: '34.4°N 关中' },
+                { lat: 37.5, label: '37.5°N 太行' },
+              ].map((p) => (
+                <button
+                  key={p.lat}
+                  type="button"
+                  onClick={() => setProfileLat(p.lat)}
+                  className={`py-1 text-[10px] font-mono rounded border transition-colors cursor-pointer ${
+                    Math.abs(profileLat - p.lat) < 0.15
+                      ? 'bg-[#1B2838] border-[#D99B26]/70 text-[#F5D38E]'
+                      : 'bg-[#090F16] border-[#1F2A38] text-[#8B9BB0] hover:text-[#E6EDF3]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Live SVG Elevation Profile Chart */}
+            <div className="relative bg-[#080D14] border border-[#1B2533] rounded px-1.5 pt-2 pb-1">
+              <svg viewBox="0 0 260 66" className="w-full h-[66px] block">
+                <defs>
+                  <linearGradient id="profileFill" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stopColor="#D4CBC1" stopOpacity="0.55" />
+                    <stop offset="35%" stopColor="#B8824A" stopOpacity="0.48" />
+                    <stop offset="70%" stopColor="#6E8B5B" stopOpacity="0.42" />
+                    <stop offset="100%" stopColor="#2E6B58" stopOpacity="0.35" />
+                  </linearGradient>
+                </defs>
+                {/* Reference elevation lines: 1000m, 2000m */}
+                {[1000, 2000].map((refE) => {
+                  const y = 60 - (refE / elevationProfile.maxScale) * 54;
+                  return (
+                    <g key={refE}>
+                      <line
+                        x1={0}
+                        y1={y}
+                        x2={260}
+                        y2={y}
+                        stroke="#334155"
+                        strokeOpacity={0.45}
+                        strokeDasharray="2 3"
+                        strokeWidth={0.7}
+                      />
+                      <text
+                        x={258}
+                        y={y - 2}
+                        textAnchor="end"
+                        fill="#64748B"
+                        fontSize={7.5}
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {refE}m
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Filled terrain curve */}
+                {(() => {
+                  const pts = elevationProfile.samples;
+                  const polyPts = pts.map((s, idx) => {
+                    const px = (idx / Math.max(1, pts.length - 1)) * 260;
+                    const py = 60 - (s.elev / elevationProfile.maxScale) * 54;
+                    return `${px.toFixed(1)},${py.toFixed(1)}`;
+                  });
+                  const areaPath = `M0,60 L${polyPts.join(' L')} L260,60 Z`;
+                  const linePath = `M${polyPts.join(' L')}`;
+                  return (
+                    <>
+                      <path d={areaPath} fill="url(#profileFill)" />
+                      <path d={linePath} fill="none" stroke="#E5A93B" strokeWidth={1.4} />
+                    </>
+                  );
+                })()}
+              </svg>
+              <div className="flex justify-between text-[10px] text-[#7D8FA6] mt-0.5 px-0.5">
+                <span>西 · 102°E（高原）</span>
+                <span>中部（盆地/高原）</span>
+                <span>东 · 123°E（平原/海）</span>
+              </div>
+            </div>
+
+            {/* Fine latitude slider */}
+            <label className="flex items-center gap-2 text-[10px] text-[#8B9BB0]">
+              <span className="whitespace-nowrap">剖面纬度</span>
+              <input
+                type="range"
+                min={26.5}
+                max={41.0}
+                step={0.2}
+                value={profileLat}
+                onChange={(e) => setProfileLat(Number(e.target.value))}
+                className="flex-1"
+              />
+              <span className="font-mono tabular-nums text-[#CBD5E1] w-11 text-right">
+                {profileLat.toFixed(1)}°N
+              </span>
+            </label>
+          </div>
+        )}
       </div>
 
       {/* Mode Hint Banner when placing nodes or connecting routes */}

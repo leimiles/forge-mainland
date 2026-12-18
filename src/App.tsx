@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   GitBranch,
@@ -6,6 +6,7 @@ import {
   MousePointer2,
   RotateCcw,
   Shield,
+  Upload,
 } from 'lucide-react';
 import { DataTableView } from './components/DataTableView';
 import { IndustryReferenceView } from './components/IndustryReferenceView';
@@ -18,7 +19,13 @@ import {
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
 } from './data/warringStatesData';
-import { generateChinaDEM } from './engine/demGenerator';
+import {
+  buildDEMFromRaster,
+  decodeUploadedDEMImage,
+  generateChinaDEM,
+  loadRealChinaSRTM,
+  RawElevationRaster,
+} from './engine/demGenerator';
 import { buildMasterGeoJSON, triggerFileDownload } from './engine/exporters';
 import { computeVoronoiTerritories } from './engine/voronoiEngine';
 import {
@@ -35,7 +42,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v1';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v3';
 
 interface SavedDraft {
   settlements: Settlement[];
@@ -57,7 +64,7 @@ const DEFAULT_LAYERS: LayerVisibility = {
   dem: true,
   contours: false,
   rivers: true,
-  mountains: true,
+  mountains: false,
   voronoiFill: true,
   voronoiBorders: true,
   settlements: true,
@@ -81,7 +88,10 @@ function loadInitialState(): SavedDraft {
           settlements: parsed.settlements,
           chokepoints: parsed.chokepoints,
           routes: parsed.routes,
-          era: parsed.era || 'warring_mid',
+          era:
+            parsed.era && parsed.era in ERA_METADATA
+              ? parsed.era
+              : 'sanjia_fenjin',
           config: { ...DEFAULT_VORONOI_CONFIG, ...(parsed.config || {}) },
         };
       }
@@ -93,7 +103,7 @@ function loadInitialState(): SavedDraft {
     settlements: INITIAL_SETTLEMENTS,
     chokepoints: INITIAL_CHOKEPOINTS,
     routes: INITIAL_ROUTES,
-    era: 'warring_mid',
+    era: 'sanjia_fenjin',
     config: DEFAULT_VORONOI_CONFIG,
   };
 }
@@ -120,6 +130,24 @@ export default function App() {
   const [selected, setSelected] = useState<SelectedEntity>({ kind: 'settlement', id: 'city_xianyang' });
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [rawDemRaster, setRawDemRaster] = useState<RawElevationRaster | null>(null);
+  const [isCustomDem, setIsCustomDem] = useState(false);
+  const demFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Load real bundled NASA SRTM + GMTED2010 China DEM automatically on startup
+  useEffect(() => {
+    let active = true;
+    loadRealChinaSRTM()
+      .then((raster) => {
+        if (active) setRawDemRaster(raster);
+      })
+      .catch(() => {
+        // Fallback silently to procedural China DEM if asset unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Persist user calibration edits automatically to localStorage
   useEffect(() => {
@@ -136,10 +164,13 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
   };
 
-  // Generate China DEM whenever paleo/modern geography toggle changes
+  // Build China DEM from real SRTM satellite raster (or custom uploaded DEM PNG)
   const dem = useMemo(
-    () => generateChinaDEM(config.usePaleoGeography),
-    [config.usePaleoGeography]
+    () =>
+      rawDemRaster
+        ? buildDEMFromRaster(rawDemRaster, config.usePaleoGeography)
+        : generateChinaDEM(config.usePaleoGeography),
+    [rawDemRaster, config.usePaleoGeography]
   );
 
   // Real-time Cost-Weighted / Euclidean Voronoi computation
@@ -176,7 +207,11 @@ export default function App() {
       tier: 'town',
       voronoiWeight: 1.0,
       baseArable: 70,
-      factionByEra: { warring_mid: 'zhou', warring_late: 'qin', spring_autumn: 'zhou' },
+      factionByEra: {
+        fenghuo_zhuhou: 'zhou',
+        sanjia_fenjin: 'zhou',
+        zhanguo_qixiong: 'qin',
+      },
       provinceRgb: randomDistinctRgb(idx + Date.now()),
     };
     setSettlements((prev) => [...prev, newCity]);
@@ -264,16 +299,36 @@ export default function App() {
     showToast('已删除通道');
   };
 
+  const handleUploadDEM = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const raster = await decodeUploadedDEMImage(file);
+      setRawDemRaster(raster);
+      setIsCustomDem(true);
+      showToast(`已载入自定义高程底图「${file.name}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '高程图解析失败，请确认 PNG 格式有效');
+    }
+  };
+
   const handleResetDefaults = () => {
     setSettlements(INITIAL_SETTLEMENTS);
     setChokepoints(INITIAL_CHOKEPOINTS);
     setRoutes(INITIAL_ROUTES);
-    setEra('warring_mid');
+    setEra('sanjia_fenjin');
     setConfig(DEFAULT_VORONOI_CONFIG);
     setLayers(DEFAULT_LAYERS);
     setRenderMode('hybrid');
     setSelected({ kind: 'settlement', id: 'city_xianyang' });
     localStorage.removeItem(STORAGE_KEY);
+    if (isCustomDem) {
+      setIsCustomDem(false);
+      loadRealChinaSRTM()
+        .then((raster) => setRawDemRaster(raster))
+        .catch(() => setRawDemRaster(null));
+    }
     showToast('已恢复初始春秋战国校准底图');
   };
 
@@ -311,11 +366,14 @@ export default function App() {
             tier: f.properties.tier || 'town',
             voronoiWeight: Number(f.properties.voronoi_weight || 1.0),
             baseArable: Number(f.properties.base_arable || 70),
-            factionByEra: f.properties.faction_history || {
-              warring_mid: activeF,
-              warring_late: activeF,
-              spring_autumn: activeF,
-            },
+            factionByEra:
+              f.properties.faction_history && 'fenghuo_zhuhou' in f.properties.faction_history
+                ? f.properties.faction_history
+                : {
+                    fenghuo_zhuhou: activeF,
+                    sanjia_fenjin: activeF,
+                    zhanguo_qixiong: activeF,
+                  },
             provinceRgb: Array.isArray(f.properties.province_rgb)
               ? f.properties.province_rgb
               : randomDistinctRgb(nextSettlements.length + 10),
@@ -624,16 +682,72 @@ export default function App() {
 
             {/* GIS Layer Visibility Toggles */}
             <div className="border-t border-[#202B3A] pt-4">
-              <div className="text-xs font-medium text-[#94A3B8] mb-2">图层控制</div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-[#94A3B8]">图层控制</span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLayers({
+                        dem: true,
+                        contours: false,
+                        rivers: false,
+                        mountains: false,
+                        voronoiFill: false,
+                        voronoiBorders: false,
+                        settlements: false,
+                        chokepoints: false,
+                        routes: false,
+                        hexGrid: false,
+                      })
+                    }
+                    className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
+                  >
+                    纯地形
+                  </button>
+                  <span className="text-[#334155]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setLayers(DEFAULT_LAYERS)}
+                    className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
+                  >
+                    默认
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-y-2 gap-x-2 text-xs text-[#CBD5E1]">
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={layers.settlements}
+                    onChange={(e) =>
+                      setLayers((l) => ({
+                        ...l,
+                        settlements: e.target.checked,
+                        voronoiBorders: e.target.checked,
+                      }))
+                    }
+                    className="w-3.5 h-3.5 accent-[#D99B26]"
+                  />
+                  <span className="text-[11px] truncate">城池与辖区</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={layers.voronoiFill}
+                    onChange={(e) =>
+                      setLayers((l) => ({ ...l, voronoiFill: e.target.checked }))
+                    }
+                    className="w-3.5 h-3.5 accent-[#D99B26]"
+                  />
+                  <span className="text-[11px] truncate">势力与国界</span>
+                </label>
                 {(
                   [
-                    ['voronoiFill', '势力色块'],
-                    ['voronoiBorders', '疆域边界'],
-                    ['rivers', '水系湖泽'],
-                    ['mountains', '山脉脊线'],
-                    ['routes', '邻接道路'],
                     ['chokepoints', '关隘津渡'],
+                    ['routes', '邻接道路'],
+                    ['rivers', '水系湖泽'],
+                    ['mountains', '山脉标注'],
                     ['contours', '400m 等高线'],
                     ['hexGrid', '三国志六边格'],
                   ] as [keyof LayerVisibility, string][]
@@ -651,8 +765,23 @@ export default function App() {
               </div>
             </div>
 
-            {/* Reset Button */}
-            <div className="mt-auto border-t border-[#202B3A] pt-3">
+            {/* DEM Import & Reset Actions */}
+            <div className="mt-auto border-t border-[#202B3A] pt-3 flex flex-col gap-2">
+              <input
+                ref={demFileInputRef}
+                type="file"
+                accept="image/png,image/webp,image/jpeg"
+                onChange={handleUploadDEM}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => demFileInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs text-[#CBD5E1] hover:text-[#F5D38E] hover:bg-[#172130] border border-[#243040] rounded transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>导入自定义 DEM (PNG)</span>
+              </button>
               <button
                 type="button"
                 onClick={handleResetDefaults}
