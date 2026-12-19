@@ -18,6 +18,7 @@ interface DataTableViewProps {
   settlements: Settlement[];
   chokepoints: Chokepoint[];
   routes: RouteEdge[];
+  routePaths: Record<string, [number, number][]>;
   dem: DEMGrid;
   voronoi: VoronoiResult;
   era: EraId;
@@ -33,6 +34,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
   settlements,
   chokepoints,
   routes,
+  routePaths,
   dem,
   voronoi,
   era,
@@ -300,7 +302,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                 {filteredRoutes.map((r) => {
                   const a = settlementsById[r.from];
                   const b = settlementsById[r.to];
-                  const m = computeRouteMetrics(r, settlementsById, dem, config);
+                  const m = computeRouteMetrics(r, settlementsById, dem, config, routePaths[r.id]);
                   const cpNames = r.chokepointIds
                     .map((cid) => chokepointsById[cid]?.name)
                     .filter(Boolean)

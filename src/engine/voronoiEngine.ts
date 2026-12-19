@@ -1,7 +1,9 @@
 import {
   BorderType,
+  Chokepoint,
   DEMGrid,
   RouteEdge,
+  RouteType,
   Settlement,
   TerritoryAdjacency,
   TerritoryStats,
@@ -193,11 +195,259 @@ export function haversineKm(lon1: number, lat1: number, lon2: number, lat2: numb
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function chaikinSmooth(pts: [number, number][], iterations = 2): [number, number][] {
+  let cur = pts;
+  for (let it = 0; it < iterations; it++) {
+    if (cur.length < 3) return cur;
+    const next: [number, number][] = [cur[0]];
+    for (let i = 0; i < cur.length - 1; i++) {
+      const a = cur[i];
+      const b = cur[i + 1];
+      next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+      next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    next.push(cur[cur.length - 1]);
+    cur = next;
+  }
+  return cur;
+}
+
+function snapLandCell(dem: DEMGrid, gx: number, gy: number): [number, number] {
+  const { width, height, isLand } = dem;
+  const sx = Math.max(0, Math.min(width - 1, Math.round(gx)));
+  const sy = Math.max(0, Math.min(height - 1, Math.round(gy)));
+  if (isLand[sy * width + sx]) return [sx, sy];
+  for (let r = 1; r <= 6; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const nx = sx + dx;
+        const ny = sy + dy;
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height && isLand[ny * width + nx]) {
+          return [nx, ny];
+        }
+      }
+    }
+  }
+  return [sx, sy];
+}
+
+// 8-directional terrain-aware A* least-cost path between two geo points on the real SRTM DEM
+function findTerrainSegmentAStar(
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  routeType: RouteType,
+  dem: DEMGrid,
+  config: VoronoiConfig
+): [number, number][] {
+  const { width, height, isLand, elevation, slope, isRiver, isMountainBarrier } = dem;
+  const total = width * height;
+
+  const [gx0, gy0] = lonLatToGrid(fromLon, fromLat, width, height, dem.bounds);
+  const [gx1, gy1] = lonLatToGrid(toLon, toLat, width, height, dem.bounds);
+  const [sx, sy] = snapLandCell(dem, gx0, gy0);
+  const [ex, ey] = snapLandCell(dem, gx1, gy1);
+
+  if (sx === ex && sy === ey) {
+    return [
+      [fromLon, fromLat],
+      [toLon, toLat],
+    ];
+  }
+
+  const startIdx = sy * width + sx;
+  const endIdx = ey * width + ex;
+
+  const gScore = new Float32Array(total);
+  gScore.fill(Infinity);
+  const parent = new Int32Array(total);
+  parent.fill(-1);
+  const closed = new Uint8Array(total);
+
+  const cellCost = (idx: number): number => {
+    if (!isLand[idx]) {
+      // Allow short coastal ferry shortcuts only for river/waterway routes if needed
+      return routeType === 'river_way' ? 5.5 : 80;
+    }
+    const s = slope[idx];
+    const m = isMountainBarrier[idx] / 255;
+    const e = elevation[idx];
+
+    if (routeType === 'river_way') {
+      // Strongly prefer hugging actual river valleys & major waterways
+      if (isRiver[idx]) return 0.24;
+      const elevPen = e > 700 ? ((e - 700) / 600) * 3.0 : 0;
+      return 1.55 + s * 8.5 + m * m * 16.0 + elevPen;
+    }
+
+    const elevPen = e > 1100 ? ((e - 1100) / 900) * 2.2 : 0;
+    if (routeType === 'mountain_trail') {
+      // Mountain passes & trails still prefer valleys/saddles over cliffs
+      const riverPen = isRiver[idx] ? Math.min(2.2, config.riverPenalty * 0.45) : 0;
+      return 1.0 + s * (3.5 + config.slopeWeight * 0.65) + m * m * (4.5 + config.mountainPenalty * 0.9) + elevPen + riverPen;
+    }
+
+    // Official road: strongly prefers valley floors, plains, and avoids steep cliffs & unnecessary crossings
+    const riverPen = isRiver[idx] ? Math.min(2.6, config.riverPenalty * 0.55) : 0;
+    return 1.0 + s * (4.5 + config.slopeWeight * 0.85) + m * m * (6.5 + config.mountainPenalty * 1.15) + elevPen + riverPen;
+  };
+
+  // Admissible heuristic scale (minimum possible step cost)
+  const hScale = routeType === 'river_way' ? 0.24 : 0.92;
+  const heuristic = (x: number, y: number): number => {
+    const dx = (x - ex) * 0.85;
+    const dy = y - ey;
+    return Math.hypot(dx, dy) * hScale;
+  };
+
+  const heap = new MinHeap(2048);
+  gScore[startIdx] = 0;
+  heap.push(heuristic(sx, sy), startIdx);
+
+  const nDx = [1, -1, 0, 0, 1, -1, 1, -1];
+  const nDy = [0, 0, 1, -1, 1, 1, -1, -1];
+  const stepLen = [0.85, 0.85, 1.0, 1.0, 1.31, 1.31, 1.31, 1.31];
+
+  let reached = false;
+  let expansions = 0;
+  const maxExpansions = 18000;
+
+  while (heap.size > 0 && expansions < maxExpansions) {
+    const { val: cur } = heap.pop();
+    if (closed[cur]) continue;
+    if (cur === endIdx) {
+      reached = true;
+      break;
+    }
+    closed[cur] = 1;
+    expansions++;
+
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    const curCost = cellCost(cur);
+    const curG = gScore[cur];
+
+    for (let k = 0; k < 8; k++) {
+      const nx = cx + nDx[k];
+      const ny = cy + nDy[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (closed[ni]) continue;
+
+      const edgeCost = ((curCost + cellCost(ni)) * 0.5) * stepLen[k];
+      const tentativeG = curG + edgeCost;
+      if (tentativeG < gScore[ni]) {
+        gScore[ni] = tentativeG;
+        parent[ni] = cur;
+        heap.push(tentativeG + heuristic(nx, ny), ni);
+      }
+    }
+  }
+
+  if (!reached) {
+    return [
+      [fromLon, fromLat],
+      [toLon, toLat],
+    ];
+  }
+
+  // Reconstruct pixel path from endIdx back to startIdx
+  const revCoords: [number, number][] = [];
+  let trace = endIdx;
+  while (trace !== -1) {
+    const tx = trace % width;
+    const ty = (trace - tx) / width;
+    revCoords.push(gridToLonLat(tx, ty, width, height, dem.bounds));
+    if (trace === startIdx) break;
+    trace = parent[trace];
+  }
+  revCoords.reverse();
+
+  // Anchor exact geographic endpoints, thin slightly, then apply Chaikin smoothing for natural cartographic curves
+  revCoords[0] = [fromLon, fromLat];
+  revCoords[revCoords.length - 1] = [toLon, toLat];
+
+  const thinned: [number, number][] = [revCoords[0]];
+  for (let i = 1; i < revCoords.length - 1; i++) {
+    const prev = thinned[thinned.length - 1];
+    const p = revCoords[i];
+    if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 0.14) {
+      thinned.push(p);
+    }
+  }
+  thinned.push(revCoords[revCoords.length - 1]);
+
+  const smoothed = chaikinSmooth(thinned, 2);
+  smoothed[0] = [fromLon, fromLat];
+  smoothed[smoothed.length - 1] = [toLon, toLat];
+  return smoothed.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]);
+}
+
+/**
+ * Computes the true terrain-following geographic path of a strategic route on the real DEM,
+ * routing strictly through any bound chokepoints (关隘/津渡) along least-cost valleys/rivers.
+ */
+export function computeRoutePath(
+  route: RouteEdge,
+  settlementsById: Record<string, Settlement>,
+  chokepointsById: Record<string, Chokepoint>,
+  dem: DEMGrid,
+  config: VoronoiConfig
+): [number, number][] {
+  const a = settlementsById[route.from];
+  const b = settlementsById[route.to];
+  if (!a || !b) return [];
+
+  const waypoints: [number, number][] = [[a.lon, a.lat]];
+  for (const cid of route.chokepointIds) {
+    const cp = chokepointsById[cid];
+    if (cp) waypoints.push([cp.lon, cp.lat]);
+  }
+  waypoints.push([b.lon, b.lat]);
+
+  const fullPath: [number, number][] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const seg = findTerrainSegmentAStar(
+      waypoints[i][0],
+      waypoints[i][1],
+      waypoints[i + 1][0],
+      waypoints[i + 1][1],
+      route.routeType,
+      dem,
+      config
+    );
+    if (i === 0) {
+      fullPath.push(...seg);
+    } else {
+      fullPath.push(...seg.slice(1));
+    }
+  }
+  return fullPath;
+}
+
+export function computeAllRoutePaths(
+  routes: RouteEdge[],
+  settlements: Settlement[],
+  chokepoints: Chokepoint[],
+  dem: DEMGrid,
+  config: VoronoiConfig
+): Record<string, [number, number][]> {
+  const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
+  const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+  const result: Record<string, [number, number][]> = {};
+  for (const r of routes) {
+    result[r.id] = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+  }
+  return result;
+}
+
 export function computeRouteMetrics(
   route: RouteEdge,
   settlementsById: Record<string, Settlement>,
   dem: DEMGrid,
-  config: VoronoiConfig
+  config: VoronoiConfig,
+  pathCoords?: [number, number][]
 ): { distanceKm: number; travelCost: number; maxElevationM: number; crossesMountain: boolean; crossesRiver: boolean } {
   const a = settlementsById[route.from];
   const b = settlementsById[route.to];
@@ -205,40 +455,54 @@ export function computeRouteMetrics(
     return { distanceKm: 0, travelCost: 0, maxElevationM: 0, crossesMountain: false, crossesRiver: false };
   }
 
-  const distKm = haversineKm(a.lon, a.lat, b.lon, b.lat);
-  const steps = Math.max(12, Math.round(distKm / 12));
-  let costAcc = 0;
+  const pts: [number, number][] =
+    pathCoords && pathCoords.length >= 2
+      ? pathCoords
+      : [
+          [a.lon, a.lat],
+          [b.lon, b.lat],
+        ];
+
+  let totalDistKm = 0;
+  let weightedCostKm = 0;
   let maxElev = 0;
   let mtnHits = 0;
   let riverHits = 0;
 
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const lon = a.lon + (b.lon - a.lon) * t;
-    const lat = a.lat + (b.lat - a.lat) * t;
-    const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
-    const x = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
-    const y = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
-    const idx = y * dem.width + x;
+  for (let s = 0; s < pts.length - 1; s++) {
+    const [lon1, lat1] = pts[s];
+    const [lon2, lat2] = pts[s + 1];
+    const segKm = haversineKm(lon1, lat1, lon2, lat2);
+    totalDistKm += segKm;
+    const subSteps = Math.max(1, Math.round(segKm / 12));
 
-    const elev = dem.elevation[idx];
-    if (elev > maxElev) maxElev = elev;
-    const mtn = dem.isMountainBarrier[idx] / 255;
-    if (mtn > 0.35) mtnHits++;
-    if (dem.isRiver[idx]) riverHits++;
+    for (let i = 0; i < subSteps; i++) {
+      const t = (i + 0.5) / subSteps;
+      const lon = lon1 + (lon2 - lon1) * t;
+      const lat = lat1 + (lat2 - lat1) * t;
+      const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
+      const x = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
+      const y = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
+      const idx = y * dem.width + x;
 
-    let stepCost = 1 + dem.slope[idx] * config.slopeWeight * 0.65 + mtn * (config.mountainPenalty * 0.25);
-    if (route.routeType === 'river_way') stepCost *= 0.65;
-    if (route.routeType === 'mountain_trail') stepCost *= 1.15;
-    costAcc += stepCost;
+      const elev = dem.elevation[idx];
+      if (elev > maxElev) maxElev = elev;
+      const mtn = dem.isMountainBarrier[idx] / 255;
+      if (mtn > 0.35) mtnHits++;
+      if (dem.isRiver[idx]) riverHits++;
+
+      let stepMult = 1 + dem.slope[idx] * config.slopeWeight * 0.55 + mtn * (config.mountainPenalty * 0.22);
+      if (route.routeType === 'river_way') stepMult *= 0.62;
+      if (route.routeType === 'mountain_trail') stepMult *= 1.15;
+      weightedCostKm += (segKm / subSteps) * stepMult;
+    }
   }
 
-  const avgMult = costAcc / (steps + 1);
-  // Express travelCost in approximate ancient army marching days (~28 km/day on plains)
-  const travelDays = (distKm / 28) * avgMult;
+  // Approximate ancient army marching days (~28 km/day on flat plains)
+  const travelDays = weightedCostKm / 28;
 
   return {
-    distanceKm: Math.round(distKm),
+    distanceKm: Math.round(totalDistKm),
     travelCost: Number(travelDays.toFixed(1)),
     maxElevationM: Math.round(maxElev),
     crossesMountain: mtnHits >= 2 || maxElev > 1150,

@@ -24,6 +24,7 @@ interface InspectorPanelProps {
   settlements: Settlement[];
   chokepoints: Chokepoint[];
   routes: RouteEdge[];
+  routePaths?: Record<string, [number, number][]>;
   dem: DEMGrid;
   voronoi: VoronoiResult;
   era: EraId;
@@ -69,6 +70,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   settlements,
   chokepoints,
   routes,
+  routePaths,
   dem,
   voronoi,
   era,
@@ -577,7 +579,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   if (!route) return null;
   const fromS = settlementsById[route.from];
   const toS = settlementsById[route.to];
-  const metrics = computeRouteMetrics(route, settlementsById, dem, config);
+  const metrics = computeRouteMetrics(route, settlementsById, dem, config, routePaths?.[route.id]);
 
   return (
     <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">

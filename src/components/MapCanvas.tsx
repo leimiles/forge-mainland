@@ -35,6 +35,7 @@ interface MapCanvasProps {
   settlements: Settlement[];
   chokepoints: Chokepoint[];
   routes: RouteEdge[];
+  routePaths: Record<string, [number, number][]>;
   era: EraId;
   config: VoronoiConfig;
   layers: LayerVisibility;
@@ -140,6 +141,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   settlements,
   chokepoints,
   routes,
+  routePaths,
   era,
   config,
   layers,
@@ -929,23 +931,80 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Major Rivers */}
+          {/* Major & Tributary Rivers with Cartographic Labels */}
           {layers.rivers &&
             activeRivers.map((river) => {
               const pts = river.points.map(([lon, lat]) => lonLatToWorld(lon, lat).join(',')).join(' ');
-              const isMajor = river.id.includes('yellow') || river.id.includes('yangtze');
+              const isTrunk = river.id.includes('yellow') || river.id.includes('yangtze');
+              const isSecondary = !isTrunk && river.barrierStrength >= 0.45;
+
+              // Short crisp cartographic display name
+              const shortLabel =
+                river.id === 'river_yellow_paleo'
+                  ? '古黄河'
+                  : river.id === 'river_yellow_modern'
+                    ? '黄河'
+                    : river.id === 'river_yangtze'
+                      ? '长江'
+                      : river.id === 'river_zhejiang'
+                        ? '浙江'
+                        : river.name;
+
+              // Choose clean anchor indices along each river so labels sit on open stretches
+              const anchorRatios = isTrunk ? [0.34, 0.84] : [0.5];
+
               return (
-                <polyline
-                  key={river.id}
-                  points={pts}
-                  fill="none"
-                  stroke={river.paleoOnly ? '#53A8D8' : '#3C8DBC'}
-                  strokeOpacity={isMajor ? 0.85 : 0.6}
-                  strokeWidth={(isMajor ? 2.2 : 1.3) / Math.sqrt(zoom)}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="pointer-events-none"
-                />
+                <g key={river.id} className="pointer-events-none">
+                  <polyline
+                    points={pts}
+                    fill="none"
+                    stroke={river.paleoOnly ? '#53A8D8' : '#3C8DBC'}
+                    strokeOpacity={isTrunk ? 0.88 : isSecondary ? 0.65 : 0.48}
+                    strokeWidth={(isTrunk ? 2.2 : isSecondary ? 1.35 : 0.95) / Math.sqrt(zoom)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {anchorRatios.map((ratio, idx) => {
+                    const pIdx = Math.max(
+                      1,
+                      Math.min(river.points.length - 2, Math.round((river.points.length - 1) * ratio))
+                    );
+                    const prev = river.points[pIdx - 1];
+                    const curr = river.points[pIdx];
+                    const next = river.points[pIdx + 1] ?? curr;
+                    const [px, py] = lonLatToWorld(prev[0], prev[1]);
+                    const [cx, cy] = lonLatToWorld(curr[0], curr[1]);
+                    const [nx, ny] = lonLatToWorld(next[0], next[1]);
+                    let angle = (Math.atan2(ny - py, nx - px) * 180) / Math.PI;
+                    // Keep text always readable left-to-right
+                    if (angle > 90) angle -= 180;
+                    if (angle < -90) angle += 180;
+                    // Clamp steep vertical tilt slightly for legibility
+                    angle = Math.max(-55, Math.min(55, angle));
+
+                    return (
+                      <text
+                        key={`${river.id}_lbl_${idx}`}
+                        x={cx}
+                        y={cy - 4 / Math.sqrt(zoom)}
+                        transform={`rotate(${angle.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)})`}
+                        textAnchor="middle"
+                        fill={isTrunk ? '#93D5FA' : '#7DC4EC'}
+                        fillOpacity={isTrunk ? 0.92 : isSecondary ? 0.82 : 0.72}
+                        fontSize={(isTrunk ? 9.5 : isSecondary ? 8.2 : 7.4) / Math.sqrt(zoom)}
+                        fontWeight={isTrunk ? 600 : 500}
+                        fontStyle="italic"
+                        style={{
+                          paintOrder: 'stroke',
+                          stroke: '#0B1117',
+                          strokeWidth: (isTrunk ? 2.6 : 2.1) / Math.sqrt(zoom),
+                        }}
+                      >
+                        {shortLabel}
+                      </text>
+                    );
+                  })}
+                </g>
               );
             })}
 
@@ -984,26 +1043,27 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Topological Adjacency Routes */}
+          {/* Terrain-Following Strategic Routes (A* Least-Cost Paths on Real SRTM DEM) */}
           {layers.routes &&
             routes.map((route) => {
               const a = settlementsById[route.from];
               const b = settlementsById[route.to];
               if (!a || !b) return null;
 
-              const [x1, y1] = lonLatToWorld(a.lon, a.lat);
-              const [x2, y2] = lonLatToWorld(b.lon, b.lat);
-
-              // Route through bound chokepoint if present for accurate visual path
-              const cp = route.chokepointIds[0]
-                ? chokepoints.find((c) => c.id === route.chokepointIds[0])
-                : null;
-              const d = cp
-                ? (() => {
-                    const [cx, cy] = lonLatToWorld(cp.lon, cp.lat);
-                    return `M${x1},${y1} Q${cx},${cy} ${x2},${y2}`;
-                  })()
-                : `M${x1},${y1} L${x2},${y2}`;
+              const geoPts = routePaths[route.id];
+              let d = '';
+              if (geoPts && geoPts.length >= 2) {
+                d = geoPts
+                  .map(([lon, lat], idx) => {
+                    const [wx, wy] = lonLatToWorld(lon, lat);
+                    return `${idx === 0 ? 'M' : 'L'}${wx.toFixed(1)},${wy.toFixed(1)}`;
+                  })
+                  .join(' ');
+              } else {
+                const [x1, y1] = lonLatToWorld(a.lon, a.lat);
+                const [x2, y2] = lonLatToWorld(b.lon, b.lat);
+                d = `M${x1},${y1} L${x2},${y2}`;
+              }
 
               const isSelectedRoute = selected?.kind === 'route' && selected.id === route.id;
               const isConnectedToSelected =
@@ -1041,10 +1101,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     d={d}
                     fill="none"
                     stroke={strokeColor}
-                    strokeOpacity={isSelectedRoute ? 1 : isConnectedToSelected ? 0.92 : 0.44}
+                    strokeOpacity={isSelectedRoute ? 1 : isConnectedToSelected ? 0.94 : 0.54}
                     strokeWidth={
-                      (isSelectedRoute ? 2.6 : isConnectedToSelected ? 2.0 : 1.15) / Math.sqrt(zoom)
+                      (isSelectedRoute ? 2.6 : isConnectedToSelected ? 2.0 : 1.25) / Math.sqrt(zoom)
                     }
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                     strokeDasharray={strokeDash}
                   />
                 </g>
@@ -1136,6 +1198,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               const faction = FACTIONS[st.factionByEra[era]];
               const isSelected = selected?.kind === 'settlement' && selected.id === st.id;
               const isConnectSource = connectStartId === st.id;
+              const isValidNeighborTarget =
+                toolMode === 'connect_route' &&
+                connectStartId !== null &&
+                connectStartId !== st.id &&
+                (voronoi.statsById[connectStartId]?.adjacencies.some((a) => a.neighborId === st.id) ||
+                  routes.some(
+                    (r) =>
+                      (r.from === connectStartId && r.to === st.id) ||
+                      (r.from === st.id && r.to === connectStartId)
+                  ));
+              const isDimmedInConnect =
+                toolMode === 'connect_route' &&
+                connectStartId !== null &&
+                !isConnectSource &&
+                !isValidNeighborTarget;
               const r =
                 (st.tier === 'imperial' || st.tier === 'capital'
                   ? 5.8
@@ -1149,14 +1226,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   transform={`translate(${x}, ${y})`}
                   onPointerDown={(e) => startNodeDrag(e, 'settlement', st.id)}
                   className="cursor-pointer"
+                  opacity={isDimmedInConnect ? 0.35 : 1}
                 >
-                  {(isSelected || isConnectSource) && (
+                  {(isSelected || isConnectSource || isValidNeighborTarget) && (
                     <circle
                       r={r + 4.5 / Math.sqrt(zoom)}
                       fill="none"
-                      stroke={isConnectSource ? '#38BDF8' : '#F2B84B'}
+                      stroke={
+                        isConnectSource
+                          ? '#38BDF8'
+                          : isValidNeighborTarget
+                            ? '#34D399'
+                            : '#F2B84B'
+                      }
                       strokeWidth={1.6 / Math.sqrt(zoom)}
-                      strokeDasharray={isConnectSource ? '3 2' : undefined}
+                      strokeDasharray={isConnectSource || isValidNeighborTarget ? '3 2' : undefined}
                     />
                   )}
                   {st.tier === 'imperial' ? (
@@ -1407,8 +1491,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           {toolMode === 'add_chokepoint' && '点击山隘或渡口位置放置新关隘'}
           {toolMode === 'connect_route' &&
             (connectStartId
-              ? `已选起点「${settlementsById[connectStartId]?.name}」，请点击另一座城池建立或移除邻接边`
-              : '依次点击两座城池，建立或移除战略邻接通道')}
+              ? `已选「${settlementsById[connectStartId]?.name}」：请点击绿环标出的相邻辖区城池建路/断路（禁止跨区直连）`
+              : '点击起点城池：按 SLG 拓扑规范，仅支持相邻辖区之间自动沿真实地形寻路建道')}
         </div>
       )}
 

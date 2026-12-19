@@ -27,7 +27,7 @@ import {
   RawElevationRaster,
 } from './engine/demGenerator';
 import { buildMasterGeoJSON, triggerFileDownload } from './engine/exporters';
-import { computeVoronoiTerritories } from './engine/voronoiEngine';
+import { computeAllRoutePaths, computeVoronoiTerritories } from './engine/voronoiEngine';
 import {
   Chokepoint,
   EraId,
@@ -179,6 +179,12 @@ export default function App() {
     [dem, settlements, routes, config]
   );
 
+  // Real terrain-following least-cost geographic paths for every strategic route (A* on SRTM DEM)
+  const routePaths = useMemo(
+    () => computeAllRoutePaths(routes, settlements, chokepoints, dem, config),
+    [routes, settlements, chokepoints, dem, config]
+  );
+
   // Handlers
   const handleMoveSettlement = (id: string, lon: number, lat: number) => {
     setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, lon, lat } : s)));
@@ -274,19 +280,43 @@ export default function App() {
       setRoutes((prev) => prev.filter((r) => r.id !== existing.id));
       if (selected?.kind === 'route' && selected.id === existing.id) setSelected(null);
       showToast('已断开该战略邻接通道');
-    } else {
-      const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}`;
-      const nextRoute: RouteEdge = {
-        id,
-        from: fromId,
-        to: toId,
-        routeType: 'official_road',
-        chokepointIds: [],
-      };
-      setRoutes((prev) => [...prev, nextRoute]);
-      setSelected({ kind: 'route', id });
-      showToast('已建立战略邻接通道');
+      return;
     }
+
+    // Industry-standard SLG adjacency rule: only territories sharing a real Voronoi border can connect directly
+    const fromCity = settlements.find((s) => s.id === fromId);
+    const toCity = settlements.find((s) => s.id === toId);
+    const adj = voronoi.statsById[fromId]?.adjacencies.find((a) => a.neighborId === toId);
+
+    if (!adj) {
+      showToast(
+        `无法跨区建路：「${fromCity?.name ?? fromId}」与「${toCity?.name ?? toId}」辖区并不接壤，仅允许相邻辖区直接连线`
+      );
+      return;
+    }
+
+    const inferredType =
+      adj.borderType === 'river'
+        ? 'river_way'
+        : adj.borderType === 'mountain_ridge'
+          ? 'mountain_trail'
+          : 'official_road';
+
+    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}`;
+    const nextRoute: RouteEdge = {
+      id,
+      from: fromId,
+      to: toId,
+      routeType: inferredType,
+      chokepointIds: [],
+    };
+    setRoutes((prev) => [...prev, nextRoute]);
+    setSelected({ kind: 'route', id });
+    showToast(
+      `已按真实地形寻路建立「${fromCity?.name} ⇄ ${toCity?.name}」${
+        inferredType === 'river_way' ? '水道' : inferredType === 'mountain_trail' ? '山道' : '官道'
+      }`
+    );
   };
 
   const handleUpdateRoute = (id: string, patch: Partial<RouteEdge>) => {
@@ -800,6 +830,7 @@ export default function App() {
             settlements={settlements}
             chokepoints={chokepoints}
             routes={routes}
+            routePaths={routePaths}
             era={era}
             config={config}
             layers={layers}
@@ -821,6 +852,7 @@ export default function App() {
             settlements={settlements}
             chokepoints={chokepoints}
             routes={routes}
+            routePaths={routePaths}
             dem={dem}
             voronoi={voronoi}
             era={era}
@@ -855,6 +887,7 @@ export default function App() {
           settlements={settlements}
           chokepoints={chokepoints}
           routes={routes}
+          routePaths={routePaths}
           dem={dem}
           voronoi={voronoi}
           era={era}

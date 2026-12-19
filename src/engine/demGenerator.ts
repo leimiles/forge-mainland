@@ -793,8 +793,9 @@ export function buildDEMFromRaster(
 
       isMountainBarrier[idx] = Math.round(realBarrier * 255);
 
-      // Historical river corridor raster
+      // Historical major river corridor raster (minor tributaries render visually without over-blocking plains)
       for (const river of activeRivers) {
+        if (river.barrierStrength < 0.45) continue;
         const dDeg = minDistToPolyline(lon, lat, river.points);
         const rRad = (river.widthKm / 110) * 0.72;
         if (dDeg <= rRad) {

@@ -9,7 +9,7 @@ import {
   VoronoiResult,
 } from '../types/mapTypes';
 import { lonLatToGrid, sampleElevationAt } from './demGenerator';
-import { computeRouteMetrics } from './voronoiEngine';
+import { computeRouteMetrics, computeRoutePath } from './voronoiEngine';
 
 function toGamePos(lon: number, lat: number): [number, number] {
   const x = ((lon - CHINA_BOUNDS.lonMin) / (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin)) * 1000;
@@ -83,22 +83,15 @@ export function buildMasterGeoJSON(
   const routeFeatures = routes
     .filter((r) => settlementsById[r.from] && settlementsById[r.to])
     .map((r) => {
-      const a = settlementsById[r.from];
-      const b = settlementsById[r.to];
-      const metrics = computeRouteMetrics(r, settlementsById, dem, config);
-      const viaCoords: [number, number][] = [[Number(a.lon.toFixed(4)), Number(a.lat.toFixed(4))]];
-      for (const cid of r.chokepointIds) {
-        const cp = chokepointsById[cid];
-        if (cp) viaCoords.push([Number(cp.lon.toFixed(4)), Number(cp.lat.toFixed(4))]);
-      }
-      viaCoords.push([Number(b.lon.toFixed(4)), Number(b.lat.toFixed(4))]);
+      const pathCoords = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+      const metrics = computeRouteMetrics(r, settlementsById, dem, config, pathCoords);
 
       return {
         type: 'Feature',
         id: r.id,
         geometry: {
           type: 'LineString',
-          coordinates: viaCoords,
+          coordinates: pathCoords,
         },
         properties: {
           feature_type: 'route',
@@ -268,7 +261,9 @@ export function buildEngineRuntimeJSON(
     edges: routes
       .filter((r) => sMap[r.from] && sMap[r.to])
       .map((r) => {
-        const m = computeRouteMetrics(r, sMap, dem, config);
+        const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+        const pathCoords = computeRoutePath(r, sMap, cpMap, dem, config);
+        const m = computeRouteMetrics(r, sMap, dem, config, pathCoords);
         return {
           id: r.id,
           from: r.from,
@@ -277,6 +272,7 @@ export function buildEngineRuntimeJSON(
           distKm: m.distanceKm,
           marchDays: m.travelCost,
           chokepoints: r.chokepointIds,
+          pathGamePos: pathCoords.map(([lo, la]) => toGamePos(lo, la)),
         };
       }),
   };
