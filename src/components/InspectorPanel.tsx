@@ -3,6 +3,7 @@ import { Compass, Trash2 } from 'lucide-react';
 import {
   FACTIONS,
   GEO_REGIONS,
+  getRouteDisplayName,
   getSettlementGeoRegionId,
   HISTORICAL_BOOKMARKS,
 } from '../data/warringStatesData';
@@ -17,6 +18,7 @@ import {
   FactionId,
   GeoRegionId,
   RouteEdge,
+  RouteNameSource,
   RouteType,
   SelectedEntity,
   Settlement,
@@ -42,6 +44,7 @@ interface InspectorPanelProps {
   onDeleteChokepoint: (id: string) => void;
   onUpdateRoute: (id: string, patch: Partial<RouteEdge>) => void;
   onDeleteRoute: (id: string) => void;
+  onAddCompanionRoute: (fromId: string, toId: string, routeType: RouteType) => void;
   onJumpCamera: (lon: number, lat: number, zoom: number) => void;
 }
 
@@ -88,6 +91,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteChokepoint,
   onUpdateRoute,
   onDeleteRoute,
+  onAddCompanionRoute,
   onJumpCamera,
 }) => {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
@@ -438,8 +442,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         {BORDER_LABELS[adj.borderType]}
                       </span>
                     </div>
-                    <span className="text-[11px] text-[#64748B]">
-                      {adj.linkedRouteId ? '有道路' : '仅接壤'}
+                    <span
+                      className={`text-[11px] font-medium ${
+                        adj.linkedRouteId && adj.linkedWaterRouteId
+                          ? 'text-[#7DD3FC]'
+                          : adj.linkedWaterRouteId
+                            ? 'text-[#38BDF8]'
+                            : adj.linkedRouteId
+                              ? 'text-[#86EFAC]'
+                              : 'text-[#64748B]'
+                      }`}
+                    >
+                      {adj.linkedRouteId && adj.linkedWaterRouteId
+                        ? '陆+水'
+                        : adj.linkedWaterRouteId
+                          ? '水路'
+                          : adj.linkedRouteId
+                            ? '陆路'
+                            : '仅接壤'}
                     </span>
                   </button>
                 );
@@ -584,7 +604,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 if (!a || !b) return null;
                 return (
                   <option key={r.id} value={r.id}>
-                    {a.name} ⇄ {b.name}
+                    {getRouteDisplayName(r, settlementsById)}（{a.name} ⇄ {b.name}）
                   </option>
                 );
               })}
@@ -608,24 +628,76 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const toS = settlementsById[route.to];
   const metrics = computeRouteMetrics(route, settlementsById, dem, config, routePaths?.[route.id]);
 
+  const pairRoutes = routes.filter(
+    (r) =>
+      (r.from === route.from && r.to === route.to) || (r.from === route.to && r.to === route.from)
+  );
+  const landTwin = pairRoutes.find((r) => r.routeType !== 'river_way');
+  const waterTwin = pairRoutes.find((r) => r.routeType === 'river_way');
+
+  const displayRouteName = getRouteDisplayName(route, settlementsById);
+  const nameSourceLabel = route.nameSource === 'historical' ? '史籍专名' : '地理通名';
+
   return (
     <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="text-[11px] text-[#8B9BB0]">
-            邻接通道 · <span className="font-mono">{route.id}</span>
+            {route.routeType === 'river_way' ? '水路航道' : '陆路通道'} ·{' '}
+            <span className={route.nameSource === 'historical' ? 'text-[#E5A93B]' : 'text-[#94A3B8]'}>
+              {nameSourceLabel}
+            </span>
           </div>
           <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">
-            {fromS?.name} ⇄ {toS?.name}
+            {displayRouteName}
           </h2>
+          <div className="text-xs text-[#7D8FA6] mt-0.5">
+            {fromS?.name} ⇄ {toS?.name} · <span className="font-mono text-[11px]">{route.id}</span>
+          </div>
         </div>
         <button
           type="button"
           onClick={() => onDeleteRoute(route.id)}
-          title="删除通道"
+          title="删除当前通道"
           className="p-1.5 text-[#7D8FA6] hover:text-[#F87171] hover:bg-[#1E293B] rounded transition-colors cursor-pointer"
         >
           <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Dual-Channel (Land + Water) Switcher & Companion Creator */}
+      <div className="grid grid-cols-2 gap-1.5 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            if (landTwin) onSelect({ kind: 'route', id: landTwin.id });
+            else onAddCompanionRoute(route.from, route.to, 'official_road');
+          }}
+          className={`px-2.5 py-1.5 rounded border text-center transition-colors cursor-pointer ${
+            landTwin && landTwin.id === route.id
+              ? 'bg-[#17281F] border-[#22C55E]/70 text-[#86EFAC] font-medium'
+              : landTwin
+                ? 'bg-[#0B1117] border-[#243040] text-[#CBD5E1] hover:border-[#22C55E]/50'
+                : 'bg-[#0B1117] border-dashed border-[#2A394C] text-[#8B9BB0] hover:text-[#86EFAC] hover:border-[#22C55E]/50'
+          }`}
+        >
+          {landTwin ? '陆路通道' : '+ 补全并行陆路'}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (waterTwin) onSelect({ kind: 'route', id: waterTwin.id });
+            else onAddCompanionRoute(route.from, route.to, 'river_way');
+          }}
+          className={`px-2.5 py-1.5 rounded border text-center transition-colors cursor-pointer ${
+            waterTwin && waterTwin.id === route.id
+              ? 'bg-[#102536] border-[#38BDF8]/70 text-[#7DD3FC] font-medium'
+              : waterTwin
+                ? 'bg-[#0B1117] border-[#243040] text-[#CBD5E1] hover:border-[#38BDF8]/50'
+                : 'bg-[#0B1117] border-dashed border-[#2A394C] text-[#8B9BB0] hover:text-[#7DD3FC] hover:border-[#38BDF8]/50'
+          }`}
+        >
+          {waterTwin ? '水路航道' : '+ 叠加并行水路'}
         </button>
       </div>
 
@@ -643,14 +715,81 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div className="text-sm text-[#CBD5E1] mt-0.5">{metrics.maxElevationM} m</div>
         </div>
         <div>
-          <div className="text-[#64748B] font-sans">地形跨越判定</div>
+          <div className="text-[#64748B] font-sans">峰值阻力 / 判定</div>
           <div className="text-sm text-[#CBD5E1] font-sans mt-0.5">
-            {metrics.crossesMountain ? '翻越山脉' : metrics.crossesRiver ? '跨越水系' : '平川通途'}
+            {route.routeType === 'river_way'
+              ? '水运畅通'
+              : `${metrics.maxSegmentCost}× · ${
+                  metrics.crossesMountain ? '翻山瓶颈' : metrics.crossesRiver ? '涉水通道' : '平川通途'
+                }`}
           </div>
         </div>
       </div>
 
+      {/* Unified Route Difficulty Profile Bar matching the Cost Heatmap & Colored Route */}
+      <div className="text-xs flex flex-col gap-1.5">
+        <div className="flex items-center justify-between text-[#94A3B8]">
+          <span>沿途路段阻力分布（同热图标尺）</span>
+          {route.routeType === 'river_way' ? (
+            <span className="text-[#38BDF8] font-mono">水路 100%</span>
+          ) : (
+            <span className="font-mono text-[11px] tabular-nums text-[#7D8FA6]">
+              绿{Math.round(metrics.difficultyBreakdown.smooth * 100)}% · 黄
+              {Math.round(metrics.difficultyBreakdown.moderate * 100)}% · 红
+              {Math.round(metrics.difficultyBreakdown.hard * 100)}%
+            </span>
+          )}
+        </div>
+        {route.routeType === 'river_way' ? (
+          <div className="w-full h-2 rounded overflow-hidden bg-[#38BDF8]" title="水路通航通道" />
+        ) : (
+          <div className="w-full h-2 rounded overflow-hidden flex bg-[#0B1117]">
+            <div
+              style={{ width: `${metrics.difficultyBreakdown.smooth * 100}%` }}
+              className="bg-[#22C55E]"
+              title="畅通平途"
+            />
+            <div
+              style={{ width: `${metrics.difficultyBreakdown.moderate * 100}%` }}
+              className="bg-[#FACC15]"
+              title="丘陵缓阻"
+            />
+            <div
+              style={{ width: `${metrics.difficultyBreakdown.hard * 100}%` }}
+              className="bg-[#EF4444]"
+              title="险峻瓶颈"
+            />
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-col gap-3 text-xs">
+        <div className="grid grid-cols-3 gap-2">
+          <label className="col-span-2 flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">通道正式名称</span>
+            <input
+              type="text"
+              value={route.name || ''}
+              placeholder={displayRouteName}
+              onChange={(e) => onUpdateRoute(route.id, { name: e.target.value })}
+              className="px-2.5 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">命名依据</span>
+            <select
+              value={route.nameSource || 'geographic'}
+              onChange={(e) =>
+                onUpdateRoute(route.id, { nameSource: e.target.value as RouteNameSource })
+              }
+              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+            >
+              <option value="historical">史籍专名</option>
+              <option value="geographic">地理通名</option>
+            </select>
+          </label>
+        </div>
+
         <label className="flex flex-col gap-1">
           <span className="text-[#8B9BB0]">道路类型</span>
           <select

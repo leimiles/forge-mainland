@@ -99,8 +99,12 @@ export interface Chokepoint {
   note?: string;
 }
 
+export type RouteNameSource = 'historical' | 'geographic';
+
 export interface RouteEdge {
   id: string;
+  name?: string;
+  nameSource?: RouteNameSource;
   from: string;
   to: string;
   routeType: RouteType;
@@ -157,6 +161,7 @@ export interface TerritoryAdjacency {
   borderType: BorderType;
   passableWithoutChokepoint: boolean;
   linkedRouteId?: string;
+  linkedWaterRouteId?: string;
 }
 
 export interface TerritoryStats {
@@ -182,6 +187,8 @@ export interface HDVisualDEM {
   isLand: Uint8Array;
   hillshade: Uint8Array;
   slope: Float32Array;
+  isRiver: Uint8Array;
+  isMountainBarrier: Uint8Array;
 }
 
 export interface DEMGrid {

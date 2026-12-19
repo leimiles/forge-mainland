@@ -3,19 +3,31 @@ import {
   ERA_METADATA,
   FACTIONS,
   GEO_REGIONS,
+  getRouteDisplayName,
   getSettlementGeoRegionId,
+  MARSH_ZONES,
+  MOUNTAIN_RIDGES,
+  RIVERS,
 } from '../data/warringStatesData';
 import {
   Chokepoint,
   DEMGrid,
   EraId,
+  GeoRegionId,
+  MarshZone,
   RouteEdge,
   Settlement,
   VoronoiConfig,
   VoronoiResult,
 } from '../types/mapTypes';
-import { lonLatToGrid, sampleElevationAt } from './demGenerator';
-import { computeRouteMetrics, computeRoutePath } from './voronoiEngine';
+import { sampleElevationAt } from './demGenerator';
+import {
+  computeRouteMetrics,
+  computeRoutePath,
+  costToTrafficRgb,
+  evaluateLandTraversalCost,
+  sampleHDTraversalCostAt,
+} from './voronoiEngine';
 
 function toGamePos(lon: number, lat: number): [number, number] {
   const x = ((lon - CHINA_BOUNDS.lonMin) / (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin)) * 1000;
@@ -23,8 +35,176 @@ function toGamePos(lon: number, lat: number): [number, number] {
   return [Number(x.toFixed(1)), Number(y.toFixed(1))];
 }
 
+function sanitizeCsvField(val: string): string {
+  return val.replace(/[\r\n;]+/g, ' ').trim();
+}
+
 /**
- * 1. Standard GeoJSON FeatureCollection (QGIS / WebGIS / Procedural Pipeline Master Data)
+ * Generate a closed 24-vertex GeoJSON polygon ring approximating a rotated MarshZone ellipse
+ */
+function marshToPolygonRing(marsh: MarshZone, segments = 24): [number, number][] {
+  const rad = (marsh.angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const ring: [number, number][] = [];
+  for (let i = 0; i <= segments; i++) {
+    const theta = (i / segments) * Math.PI * 2;
+    const lx = Math.cos(theta) * marsh.rx;
+    const ly = Math.sin(theta) * marsh.ry;
+    const lon = marsh.lon + lx * cosA - ly * sinA;
+    const lat = marsh.lat + lx * sinA + ly * cosA;
+    ring.push([Number(lon.toFixed(4)), Number(lat.toFixed(4))]);
+  }
+  return ring;
+}
+
+/**
+ * Sample per-segment traversal cost along a route polyline (one value per consecutive segment)
+ */
+function computeRouteSegmentCosts(
+  route: RouteEdge,
+  pathCoords: [number, number][],
+  dem: DEMGrid,
+  config: VoronoiConfig
+): { segmentCosts: number[]; avgSegmentCost: number } {
+  if (pathCoords.length < 2) {
+    const base = route.routeType === 'river_way' ? 0.65 : 1.0;
+    return { segmentCosts: [], avgSegmentCost: base };
+  }
+
+  const segmentCosts: number[] = [];
+  let sum = 0;
+
+  for (let i = 0; i < pathCoords.length - 1; i++) {
+    if (route.routeType === 'river_way') {
+      segmentCosts.push(0.65);
+      sum += 0.65;
+      continue;
+    }
+    const [lon1, lat1] = pathCoords[i];
+    const [lon2, lat2] = pathCoords[i + 1];
+    const midLon = (lon1 + lon2) * 0.5;
+    const midLat = (lat1 + lat2) * 0.5;
+    const sample = sampleHDTraversalCostAt(dem, config, midLon, midLat, {
+      includeRiverCrossingPenalty: true,
+      riverPenaltyScale: 0.45,
+    });
+    const c = Number(Math.min(12, Math.max(1, sample.cost)).toFixed(2));
+    segmentCosts.push(c);
+    sum += c;
+  }
+
+  const avgSegmentCost = Number((sum / Math.max(1, segmentCosts.length)).toFixed(2));
+  return { segmentCosts, avgSegmentCost };
+}
+
+function getActiveNaturalFeatures(usePaleoGeography: boolean) {
+  const rivers = RIVERS.filter((r) => {
+    if (r.paleoOnly && !usePaleoGeography) return false;
+    if (r.modernOnly && usePaleoGeography) return false;
+    return true;
+  });
+  const marshes = MARSH_ZONES.filter((m) => !m.paleoOnly || usePaleoGeography);
+  const mountainRidges = MOUNTAIN_RIDGES;
+  return { rivers, marshes, mountainRidges };
+}
+
+export interface GeoRegionAggregate {
+  id: GeoRegionId;
+  name: string;
+  color: string;
+  summary: string;
+  settlement_ids: string[];
+  settlement_names: string[];
+  settlement_count: number;
+  area_km2_approx: number;
+  avg_elevation_m: number;
+  terrain_composition: {
+    plain: number;
+    hill: number;
+    mountain: number;
+    water: number;
+  };
+  internal_route_ids: string[];
+  cross_region_route_ids: string[];
+}
+
+export function buildGeoRegionAggregates(
+  settlements: Settlement[],
+  routes: RouteEdge[],
+  voronoi: VoronoiResult
+): GeoRegionAggregate[] {
+  const regionIds = Object.keys(GEO_REGIONS) as GeoRegionId[];
+  const settlementRegionMap = new Map<string, GeoRegionId>();
+  for (const s of settlements) {
+    settlementRegionMap.set(s.id, getSettlementGeoRegionId(s));
+  }
+
+  return regionIds.map((regionId) => {
+    const info = GEO_REGIONS[regionId];
+    const members = settlements.filter((s) => settlementRegionMap.get(s.id) === regionId);
+
+    let totalArea = 0;
+    let weightedElev = 0;
+    let wPlain = 0;
+    let wHill = 0;
+    let wMountain = 0;
+    let wWater = 0;
+
+    for (const s of members) {
+      const st = voronoi.statsById[s.id];
+      const area = st?.areaKm2Approx ?? 0;
+      totalArea += area;
+      weightedElev += (st?.avgElevationM ?? 0) * area;
+      if (st?.terrainComposition) {
+        wPlain += st.terrainComposition.plain * area;
+        wHill += st.terrainComposition.hill * area;
+        wMountain += st.terrainComposition.mountain * area;
+        wWater += st.terrainComposition.water * area;
+      }
+    }
+
+    const denom = Math.max(1, totalArea);
+    const internalRoutes: string[] = [];
+    const crossRoutes: string[] = [];
+
+    for (const r of routes) {
+      const rf = settlementRegionMap.get(r.from);
+      const rt = settlementRegionMap.get(r.to);
+      if (!rf || !rt) continue;
+      if (rf === regionId && rt === regionId) {
+        internalRoutes.push(r.id);
+      } else if (rf === regionId || rt === regionId) {
+        crossRoutes.push(r.id);
+      }
+    }
+
+    return {
+      id: regionId,
+      name: info.name,
+      color: info.color,
+      summary: info.summary,
+      settlement_ids: members.map((m) => m.id),
+      settlement_names: members.map((m) => m.name),
+      settlement_count: members.length,
+      area_km2_approx: Math.round(totalArea),
+      avg_elevation_m: totalArea > 0 ? Math.round(weightedElev / denom) : 0,
+      terrain_composition: {
+        plain: Number((wPlain / denom).toFixed(2)),
+        hill: Number((wHill / denom).toFixed(2)),
+        mountain: Number((wMountain / denom).toFixed(2)),
+        water: Number((wWater / denom).toFixed(2)),
+      },
+      internal_route_ids: internalRoutes,
+      cross_region_route_ids: crossRoutes,
+    };
+  });
+}
+
+/**
+ * 1. Complete Standard GeoJSON FeatureCollection
+ * Includes settlements, chokepoints, dual-channel routes (with per-segment traversal costs),
+ * Voronoi territories, rivers, historical marshes, mountain ridges, and 12 macro-region metadata.
  */
 export function buildMasterGeoJSON(
   settlements: Settlement[],
@@ -37,9 +217,12 @@ export function buildMasterGeoJSON(
 ) {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
+  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
 
   const settlementFeatures = settlements.map((s) => {
     const elev = sampleElevationAt(dem, s.lon, s.lat);
+    const regionId = getSettlementGeoRegionId(s);
     return {
       type: 'Feature',
       id: s.id,
@@ -54,8 +237,8 @@ export function buildMasterGeoJSON(
         tier: s.tier,
         faction_active: s.factionByEra[era],
         faction_history: s.factionByEra,
-        geo_region_id: getSettlementGeoRegionId(s),
-        geo_region_name: GEO_REGIONS[getSettlementGeoRegionId(s)].name,
+        geo_region_id: regionId,
+        geo_region_name: GEO_REGIONS[regionId].name,
         voronoi_weight: s.voronoiWeight,
         base_arable: s.baseArable,
         game_pos: toGamePos(s.lon, s.lat),
@@ -93,6 +276,7 @@ export function buildMasterGeoJSON(
     .map((r) => {
       const pathCoords = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
       const metrics = computeRouteMetrics(r, settlementsById, dem, config, pathCoords);
+      const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
 
       return {
         type: 'Feature',
@@ -103,6 +287,9 @@ export function buildMasterGeoJSON(
         },
         properties: {
           feature_type: 'route',
+          name: getRouteDisplayName(r, settlementsById),
+          name_source: r.nameSource || 'geographic',
+          channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
           to: r.to,
           route_type: r.routeType,
@@ -110,6 +297,10 @@ export function buildMasterGeoJSON(
           distance_km: metrics.distanceKm,
           travel_days_est: metrics.travelCost,
           max_elevation_m: metrics.maxElevationM,
+          avg_segment_cost: avgSegmentCost,
+          max_segment_cost: metrics.maxSegmentCost,
+          difficulty_breakdown: metrics.difficultyBreakdown,
+          segment_costs: segmentCosts,
           crosses_mountain: metrics.crossesMountain,
           crosses_river: metrics.crossesRiver,
           note: r.note || '',
@@ -119,6 +310,7 @@ export function buildMasterGeoJSON(
 
   const territoryFeatures = settlements.map((s) => {
     const stats = voronoi.statsById[s.id];
+    const regionId = getSettlementGeoRegionId(s);
     return {
       type: 'Feature',
       id: `terr_${s.id.replace(/^city_/, '')}`,
@@ -131,8 +323,8 @@ export function buildMasterGeoJSON(
         settlement_id: s.id,
         settlement_name: s.name,
         faction_active: s.factionByEra[era],
-        geo_region_id: getSettlementGeoRegionId(s),
-        geo_region_name: GEO_REGIONS[getSettlementGeoRegionId(s)].name,
+        geo_region_id: regionId,
+        geo_region_name: GEO_REGIONS[regionId].name,
         generation_method: config.mode,
         area_km2_approx: stats?.areaKm2Approx ?? 0,
         avg_elevation_m: stats?.avgElevationM ?? 0,
@@ -142,25 +334,89 @@ export function buildMasterGeoJSON(
           border_type: adj.borderType,
           passable_directly: adj.passableWithoutChokepoint,
           linked_route_id: adj.linkedRouteId || null,
+          linked_water_route_id: adj.linkedWaterRouteId || null,
         })),
       },
     };
   });
 
+  const riverFeatures = rivers.map((rv) => ({
+    type: 'Feature',
+    id: rv.id,
+    geometry: {
+      type: 'LineString',
+      coordinates: rv.points.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]),
+    },
+    properties: {
+      feature_type: 'river',
+      name: rv.name,
+      width_km: rv.widthKm,
+      barrier_strength: rv.barrierStrength,
+      paleo_only: Boolean(rv.paleoOnly),
+      modern_only: Boolean(rv.modernOnly),
+    },
+  }));
+
+  const marshFeatures = marshes.map((m) => ({
+    type: 'Feature',
+    id: m.id,
+    geometry: {
+      type: 'Polygon',
+      coordinates: [marshToPolygonRing(m)],
+    },
+    properties: {
+      feature_type: 'marsh',
+      name: m.name,
+      paleo_only: m.paleoOnly,
+      center: [Number(m.lon.toFixed(4)), Number(m.lat.toFixed(4))],
+      rx_deg: m.rx,
+      ry_deg: m.ry,
+      angle_deg: m.angleDeg,
+    },
+  }));
+
+  const mountainFeatures = mountainRidges.map((mt) => ({
+    type: 'Feature',
+    id: mt.id,
+    geometry: {
+      type: 'LineString',
+      coordinates: mt.points.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]),
+    },
+    properties: {
+      feature_type: 'mountain_ridge',
+      name: mt.name,
+      width_km: mt.widthKm,
+      barrier_strength: mt.barrierStrength,
+    },
+  }));
+
   return {
     type: 'FeatureCollection',
     metadata: {
       project: 'Spring_Autumn_Warring_States_SLG',
+      schema_version: '2.0',
       era_id: era,
       era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
       crs: 'EPSG:4326',
       bounds: CHINA_BOUNDS,
+      dem_resolution: {
+        hd_width: dem.hdVisual?.width ?? dem.width,
+        hd_height: dem.hdVisual?.height ?? dem.height,
+        voronoi_width: dem.width,
+        voronoi_height: dem.height,
+        source: dem.sourceLabel || 'SRTM + GMTED2010',
+      },
       voronoi_config: config,
+      geo_regions: geoRegions,
       counts: {
-        settlements: settlements.length,
-        chokepoints: chokepoints.length,
+        settlements: settlementFeatures.length,
+        chokepoints: chokepointFeatures.length,
         routes: routeFeatures.length,
         territories: territoryFeatures.length,
+        rivers: riverFeatures.length,
+        marshes: marshFeatures.length,
+        mountain_ridges: mountainFeatures.length,
+        geo_regions: geoRegions.length,
       },
     },
     features: [
@@ -168,12 +424,16 @@ export function buildMasterGeoJSON(
       ...chokepointFeatures,
       ...routeFeatures,
       ...territoryFeatures,
+      ...riverFeatures,
+      ...marshFeatures,
+      ...mountainFeatures,
     ],
   };
 }
 
 /**
  * 2. Paradox Clausewitz-style Export (definition.csv + adjacencies.csv)
+ * Synced with geo_region column, formal route names, name_source, and dual-channel water/land typing.
  */
 export function buildParadoxFormat(
   settlements: Settlement[],
@@ -183,7 +443,8 @@ export function buildParadoxFormat(
   era: EraId
 ): { definitionCsv: string; adjacenciesCsv: string } {
   const idToNum = new Map<string, number>();
-  const defLines = ['province;red;green;blue;x;x;faction_era;terrain_primary'];
+  const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
+  const defLines = ['province;red;green;blue;name;x;faction_era;geo_region;terrain_primary'];
 
   settlements.forEach((s, idx) => {
     const pid = idx + 1;
@@ -196,27 +457,36 @@ export function buildParadoxFormat(
       else if (tc.hill >= 0.35) primaryTerrain = 'hills';
       else if (tc.water >= 0.22) primaryTerrain = 'marsh';
     }
+    const regionId = getSettlementGeoRegionId(s);
     const [r, g, b] = s.provinceRgb;
     defLines.push(
-      `${pid};${r};${g};${b};${s.name};x;${FACTIONS[s.factionByEra[era]].id};${primaryTerrain}`
+      `${pid};${r};${g};${b};${sanitizeCsvField(s.name)};x;${FACTIONS[s.factionByEra[era]].id};${regionId};${primaryTerrain}`
     );
   });
 
   const cpById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
-  const adjLines = ['From;To;Type;Through;start_x;start_y;stop_x;stop_y;Comment'];
+  const adjLines = ['From;To;Type;Channel;RouteName;NameSource;Through;start_x;start_y;stop_x;stop_y;Comment'];
   for (const r of routes) {
     const fromPid = idToNum.get(r.from);
     const toPid = idToNum.get(r.to);
     if (!fromPid || !toPid) continue;
     const cp = r.chokepointIds[0] ? cpById[r.chokepointIds[0]] : null;
+    const channel = r.routeType === 'river_way' ? 'waterway' : 'land';
     const type =
       r.routeType === 'river_way'
-        ? 'river_crossing'
+        ? 'navigable_waterway'
         : r.chokepointIds.length > 0
           ? 'chokepoint_pass'
-          : 'land_corridor';
+          : r.routeType === 'mountain_trail'
+            ? 'mountain_corridor'
+            : 'land_corridor';
+    const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById));
+    const nameSource = r.nameSource || 'geographic';
+    const comment = sanitizeCsvField(
+      cp ? `${cp.name} | ${r.note || r.routeType}` : r.note || r.routeType
+    );
     adjLines.push(
-      `${fromPid};${toPid};${type};${cp ? cp.id : -1};-1;-1;-1;-1;${cp ? `${cp.name} (${r.note || r.routeType})` : r.note || r.routeType}`
+      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${cp ? cp.id : -1};-1;-1;-1;-1;${comment}`
     );
   }
 
@@ -227,7 +497,9 @@ export function buildParadoxFormat(
 }
 
 /**
- * 3. Compact SLG Engine Runtime Graph JSON (Unity / Unreal / Godot)
+ * 3. Complete SLG Engine Runtime Graph JSON (Unity / Unreal / Godot)
+ * Includes geoRegions, named dual-channel edges with difficulty breakdowns & per-segment costs,
+ * node adjacency index, and natural geography layers in game-space coordinates.
  */
 export function buildEngineRuntimeJSON(
   settlements: Settlement[],
@@ -239,27 +511,56 @@ export function buildEngineRuntimeJSON(
   config: VoronoiConfig
 ) {
   const sMap = Object.fromEntries(settlements.map((s) => [s.id, s]));
+  const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
+  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
 
   return {
-    schema: 'slg_world_runtime_v1',
+    schema: 'slg_world_runtime_v2',
     era,
     coordinateSystem: {
       width: 1000,
       height: 800,
       sourceBounds: CHINA_BOUNDS,
+      rasterResolution: {
+        width: dem.hdVisual?.width ?? dem.width,
+        height: dem.hdVisual?.height ?? dem.height,
+      },
     },
-    nodes: settlements.map((s, idx) => ({
-      uid: idx + 1,
-      id: s.id,
-      name: s.name,
-      tier: s.tier,
-      owner: s.factionByEra[era],
-      pos: toGamePos(s.lon, s.lat),
-      elevM: sampleElevationAt(dem, s.lon, s.lat),
-      arable: s.baseArable,
-      areaKm2: voronoi.statsById[s.id]?.areaKm2Approx ?? 0,
-      terrain: voronoi.statsById[s.id]?.terrainComposition,
+    geoRegions: geoRegions.map((gr) => ({
+      id: gr.id,
+      name: gr.name,
+      color: gr.color,
+      summary: gr.summary,
+      settlementIds: gr.settlement_ids,
+      areaKm2: gr.area_km2_approx,
+      avgElevM: gr.avg_elevation_m,
     })),
+    nodes: settlements.map((s, idx) => {
+      const regionId = getSettlementGeoRegionId(s);
+      const st = voronoi.statsById[s.id];
+      return {
+        uid: idx + 1,
+        id: s.id,
+        name: s.name,
+        tier: s.tier,
+        owner: s.factionByEra[era],
+        geoRegionId: regionId,
+        geoRegionName: GEO_REGIONS[regionId].name,
+        pos: toGamePos(s.lon, s.lat),
+        elevM: sampleElevationAt(dem, s.lon, s.lat),
+        arable: s.baseArable,
+        areaKm2: st?.areaKm2Approx ?? 0,
+        terrain: st?.terrainComposition,
+        adjacencies: (st?.adjacencies ?? []).map((adj) => ({
+          neighborId: adj.neighborId,
+          borderType: adj.borderType,
+          passableDirectly: adj.passableWithoutChokepoint,
+          landRouteId: adj.linkedRouteId || null,
+          waterRouteId: adj.linkedWaterRouteId || null,
+        })),
+      };
+    }),
     chokepoints: chokepoints.map((c) => ({
       id: c.id,
       name: c.name,
@@ -271,104 +572,116 @@ export function buildEngineRuntimeJSON(
     edges: routes
       .filter((r) => sMap[r.from] && sMap[r.to])
       .map((r) => {
-        const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
         const pathCoords = computeRoutePath(r, sMap, cpMap, dem, config);
         const m = computeRouteMetrics(r, sMap, dem, config, pathCoords);
+        const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
         return {
           id: r.id,
+          name: getRouteDisplayName(r, sMap),
+          nameSource: r.nameSource || 'geographic',
+          channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
           to: r.to,
           kind: r.routeType,
           distKm: m.distanceKm,
           marchDays: m.travelCost,
+          avgCost: avgSegmentCost,
+          maxCost: m.maxSegmentCost,
+          difficultyBreakdown: m.difficultyBreakdown,
+          segmentCosts,
           chokepoints: r.chokepointIds,
           pathGamePos: pathCoords.map(([lo, la]) => toGamePos(lo, la)),
         };
       }),
+    naturalFeatures: {
+      rivers: rivers.map((rv) => ({
+        id: rv.id,
+        name: rv.name,
+        widthKm: rv.widthKm,
+        barrierStrength: rv.barrierStrength,
+        pathGamePos: rv.points.map(([lo, la]) => toGamePos(lo, la)),
+      })),
+      marshes: marshes.map((m) => ({
+        id: m.id,
+        name: m.name,
+        centerGamePos: toGamePos(m.lon, m.lat),
+        polygonGamePos: marshToPolygonRing(m, 20).map(([lo, la]) => toGamePos(lo, la)),
+      })),
+      mountainRidges: mountainRidges.map((mt) => ({
+        id: mt.id,
+        name: mt.name,
+        barrierStrength: mt.barrierStrength,
+        pathGamePos: mt.points.map(([lo, la]) => toGamePos(lo, la)),
+      })),
+    },
   };
 }
 
 /**
- * 4. RTK11-style Hex Grid Baked Sample (demonstrates downstream raster/hex baking from calibrated vector data)
+ * 4. Geographic Macro-Regions & HD Raster Pack Manifest JSON
+ * Replaces deprecated Hex Grid sample with complete 12-region breakdown + PNG raster encoding specs.
  */
-export function buildHexBakedSample(
+export function buildGeoRegionRasterManifest(
   settlements: Settlement[],
-  chokepoints: Chokepoint[],
+  routes: RouteEdge[],
   dem: DEMGrid,
-  voronoi: VoronoiResult
+  voronoi: VoronoiResult,
+  era: EraId,
+  config: VoronoiConfig
 ) {
-  const cols = 32;
-  const rows = 24;
-  const tiles: Array<{
-    q: number;
-    r: number;
-    lon: number;
-    lat: number;
-    elev_m: number;
-    terrain: string;
-    owner_city_id: string | null;
-    facility: string | null;
-  }> = [];
-
-  for (let r = 0; r < rows; r++) {
-    for (let q = 0; q < cols; q++) {
-      const gx = Math.min(dem.width - 1, Math.round(((q + (r % 2) * 0.5) / cols) * (dem.width - 1)));
-      const gy = Math.min(dem.height - 1, Math.round((r / rows) * (dem.height - 1)));
-      const idx = gy * dem.width + gx;
-      if (!dem.isLand[idx]) continue;
-
-      const ownerIdx = voronoi.ownerIndex[idx];
-      const elev = Math.round(dem.elevation[idx]);
-      let terrain = 'plain';
-      if (dem.isRiver[idx]) terrain = 'river_marsh';
-      else if (elev > 1350 || dem.isMountainBarrier[idx] > 140) terrain = 'impassable_peak';
-      else if (elev > 700 || dem.isMountainBarrier[idx] > 80) terrain = 'mountain_path';
-      else if (elev > 350) terrain = 'hill';
-
-      const lon = Number(
-        (CHINA_BOUNDS.lonMin + (gx / (dem.width - 1)) * (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin)).toFixed(3)
-      );
-      const lat = Number(
-        (CHINA_BOUNDS.latMax - (gy / (dem.height - 1)) * (CHINA_BOUNDS.latMax - CHINA_BOUNDS.latMin)).toFixed(3)
-      );
-
-      // Check nearby city or pass
-      let facility: string | null = null;
-      for (const s of settlements) {
-        const [sx, sy] = lonLatToGrid(s.lon, s.lat, dem.width, dem.height, dem.bounds);
-        if (Math.hypot(sx - gx, sy - gy) < 4.2) {
-          facility = `city:${s.name}`;
-          break;
-        }
-      }
-      if (!facility) {
-        for (const c of chokepoints) {
-          const [cx, cy] = lonLatToGrid(c.lon, c.lat, dem.width, dem.height, dem.bounds);
-          if (Math.hypot(cx - gx, cy - gy) < 3.6) {
-            facility = `gate:${c.name}`;
-            break;
-          }
-        }
-      }
-
-      tiles.push({
-        q,
-        r,
-        lon,
-        lat,
-        elev_m: elev,
-        terrain,
-        owner_city_id: ownerIdx >= 0 ? settlements[ownerIdx].id : null,
-        facility,
-      });
-    }
-  }
+  const hdW = dem.hdVisual?.width ?? dem.width;
+  const hdH = dem.hdVisual?.height ?? dem.height;
+  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
 
   return {
-    schema: 'rtk11_hex_baked_sample_v1',
-    grid_spec: { layout: 'pointy_top_odd_r', cols, rows, land_tiles: tiles.length },
-    note: '展示校准后的 GeoJSON + DEM 如何作为上游源数据，一键烘焙为《三国志11》风格的六边形战棋网格属性表。',
-    sample_tiles: tiles.slice(0, 48),
+    schema: 'jiuzhou_geo_regions_and_rasters_v1',
+    era_id: era,
+    era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
+    bounds: CHINA_BOUNDS,
+    crs: 'EPSG:4326',
+    voronoi_config: config,
+    raster_assets: {
+      cost_heatmap_visual: {
+        filename: `cost_heatmap_visual_${hdW}x${hdH}.png`,
+        width: hdW,
+        height: hdH,
+        description: '720×564 标准化通行代价热图（绿→黄→红通行阻力叠合山体阴影与蓝绿古水系），与道路分段热图严格同源。',
+        palette_stops: [
+          { cost: 1.0, label: '畅通平原', hex: '#1A8652' },
+          { cost: 1.7, label: '平缓微丘', hex: '#68A834' },
+          { cost: 2.75, label: '丘陵渡口', hex: '#DAB02A' },
+          { cost: 4.2, label: '峻岭险道', hex: '#E06622' },
+          { cost: 6.4, label: '绝壁天险', hex: '#CE2A2E' },
+        ],
+      },
+      cost_field_raw: {
+        filename: `cost_field_raw_${hdW}x${hdH}.png`,
+        width: hdW,
+        height: hdH,
+        description: '引擎采样用 8-bit 线性阻力灰度图，供 Unity/Unreal/Godot 寻路系统直接按 UV 读取通行代价。',
+        encoding: {
+          ocean_value: 0,
+          land_range_px: [1, 255],
+          cost_min: 1.0,
+          cost_max: 8.0,
+          decode_formula: 'cost = 1.0 + ((pixel - 1) / 254) * 7.0',
+        },
+      },
+      dem_heightmap: {
+        filename: `dem_heightmap_${hdW}x${hdH}.png`,
+        width: hdW,
+        height: hdH,
+        description: '当前校准使用的 DEM 卫星/自定义高程灰度图，可直接导入引擎 Terrain / Landscape。',
+        encoding: {
+          ocean_value: 0,
+          land_range_px: [1, 255],
+          elevation_min_m: 0,
+          elevation_max_m: 4500,
+          decode_formula: 'elevation_m = ((pixel - 1) / 254) * 4500',
+        },
+      },
+    },
+    geo_regions: geoRegions,
   };
 }
 
@@ -391,7 +704,6 @@ export function renderProvinceIdBitmapDataUrl(
     const o = voronoi.ownerIndex[i];
     const p = i * 4;
     if (o < 0) {
-      // Ocean RGB (Paradox style deep sea flat blue)
       data[p] = 18;
       data[p + 1] = 36;
       data[p + 2] = 62;
@@ -408,6 +720,142 @@ export function renderProvinceIdBitmapDataUrl(
   return canvas.toDataURL('image/png');
 }
 
+/**
+ * Renders the 720x564 (or DEM resolution) visual HD Traffic Cost Heatmap PNG matching MapCanvas
+ */
+export function renderCostHeatmapDataUrl(dem: DEMGrid, config: VoronoiConfig): string {
+  const src = dem.hdVisual ?? dem;
+  const { width, height, elevation, isLand, hillshade, slope, isRiver, isMountainBarrier } = src;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+
+  for (let i = 0; i < width * height; i++) {
+    const p = i * 4;
+    if (!isLand[i]) {
+      const depthFactor = Math.max(0, Math.min(1, (-elevation[i]) / 120));
+      data[p] = Math.round(13 - depthFactor * 5);
+      data[p + 1] = Math.round(28 - depthFactor * 9);
+      data[p + 2] = Math.round(48 - depthFactor * 14);
+      data[p + 3] = 255;
+      continue;
+    }
+
+    const shade = 0.78 + (hillshade[i] / 255) * 0.42;
+    let r: number;
+    let g: number;
+    let b: number;
+
+    if (isRiver[i]) {
+      r = 34;
+      g = 128;
+      b = 198;
+    } else {
+      const cost = evaluateLandTraversalCost(
+        elevation[i],
+        slope[i],
+        isMountainBarrier[i] / 255,
+        config
+      );
+      [r, g, b] = costToTrafficRgb(cost, 'raster');
+    }
+
+    data[p] = Math.max(0, Math.min(255, Math.round(r * shade)));
+    data[p + 1] = Math.max(0, Math.min(255, Math.round(g * shade)));
+    data[p + 2] = Math.max(0, Math.min(255, Math.round(b * shade)));
+    data[p + 3] = 255;
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Renders an 8-bit linear grayscale traversal cost data texture PNG (0=ocean, 1..255 => cost 1.0..8.0)
+ */
+export function renderCostFieldGrayscaleDataUrl(dem: DEMGrid, config: VoronoiConfig): string {
+  const src = dem.hdVisual ?? dem;
+  const { width, height, elevation, isLand, slope, isRiver, isMountainBarrier } = src;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+
+  for (let i = 0; i < width * height; i++) {
+    const p = i * 4;
+    if (!isLand[i]) {
+      data[p] = 0;
+      data[p + 1] = 0;
+      data[p + 2] = 0;
+      data[p + 3] = 255;
+      continue;
+    }
+    let cost = evaluateLandTraversalCost(
+      elevation[i],
+      slope[i],
+      isMountainBarrier[i] / 255,
+      config
+    );
+    if (isRiver[i]) {
+      cost += config.riverPenalty * 0.45;
+    }
+    const norm = Math.max(0, Math.min(1, (cost - 1.0) / 7.0));
+    const v = 1 + Math.round(norm * 254);
+    data[p] = v;
+    data[p + 1] = v;
+    data[p + 2] = v;
+    data[p + 3] = 255;
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Renders an 8-bit linear grayscale DEM heightmap PNG (0=ocean, 1..255 => elevation 0m..4500m)
+ */
+export function renderDemHeightmapDataUrl(dem: DEMGrid): string {
+  const src = dem.hdVisual ?? dem;
+  const { width, height, elevation, isLand } = src;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+
+  for (let i = 0; i < width * height; i++) {
+    const p = i * 4;
+    if (!isLand[i]) {
+      data[p] = 0;
+      data[p + 1] = 0;
+      data[p + 2] = 0;
+      data[p + 3] = 255;
+      continue;
+    }
+    const norm = Math.max(0, Math.min(1, Math.max(0, elevation[i]) / 4500));
+    const v = 1 + Math.round(norm * 254);
+    data[p] = v;
+    data[p + 1] = v;
+    data[p + 2] = v;
+    data[p + 3] = 255;
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
 export function triggerFileDownload(filename: string, content: string, mime = 'application/json') {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -418,4 +866,14 @@ export function triggerFileDownload(filename: string, content: string, mime = 'a
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export function triggerDataUrlDownload(filename: string, dataUrl: string) {
+  if (!dataUrl) return;
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }

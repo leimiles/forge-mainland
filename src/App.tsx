@@ -15,6 +15,7 @@ import { CameraTarget, MapCanvas } from './components/MapCanvas';
 import { SchemaView } from './components/SchemaView';
 import {
   ERA_METADATA,
+  GEO_REGIONS,
   getSettlementGeoRegionId,
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
@@ -33,9 +34,12 @@ import {
   Chokepoint,
   EraId,
   FactionId,
+  GeoRegionId,
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
+  RouteNameSource,
+  RouteType,
   SelectedEntity,
   Settlement,
   ToolMode,
@@ -43,7 +47,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v3';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v5';
 
 interface SavedDraft {
   settlements: Settlement[];
@@ -284,20 +288,74 @@ export default function App() {
     showToast(`已放置关隘「${newPass.name}」`);
   };
 
+  const handleAddCompanionRoute = (fromId: string, toId: string, routeType: RouteType) => {
+    const existingSameMode = routes.find(
+      (r) =>
+        ((r.from === fromId && r.to === toId) || (r.from === toId && r.to === fromId)) &&
+        (routeType === 'river_way' ? r.routeType === 'river_way' : r.routeType !== 'river_way')
+    );
+    if (existingSameMode) {
+      setSelected({ kind: 'route', id: existingSameMode.id });
+      return;
+    }
+
+    const fromCity = settlements.find((s) => s.id === fromId);
+    const toCity = settlements.find((s) => s.id === toId);
+    const suffix = routeType === 'river_way' ? 'water' : 'land';
+    const labelSuffix =
+      routeType === 'river_way' ? '水道' : routeType === 'mountain_trail' ? '山道' : '官道';
+    const autoName = `${(fromCity?.name ?? '').slice(0, 1)}${(toCity?.name ?? '').slice(0, 1)}${labelSuffix}`;
+    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}_${suffix}_${Date.now().toString(36).slice(-3)}`;
+    const nextRoute: RouteEdge = {
+      id,
+      name: autoName,
+      nameSource: 'geographic',
+      from: fromId,
+      to: toId,
+      routeType,
+      chokepointIds: [],
+    };
+    setRoutes((prev) => [...prev, nextRoute]);
+    setSelected({ kind: 'route', id });
+    showToast(
+      `已为「${fromCity?.name ?? fromId} ⇄ ${toCity?.name ?? toId}」${
+        routeType === 'river_way' ? '叠加并行水路（水陆双通）' : '补全并行陆路（水陆双通）'
+      }`
+    );
+  };
+
   const handleToggleRoute = (fromId: string, toId: string) => {
-    const existing = routes.find(
+    const pairRoutes = routes.filter(
       (r) => (r.from === fromId && r.to === toId) || (r.from === toId && r.to === fromId)
     );
-    if (existing) {
-      setRoutes((prev) => prev.filter((r) => r.id !== existing.id));
-      if (selected?.kind === 'route' && selected.id === existing.id) setSelected(null);
-      showToast('已断开该战略邻接通道');
+    const existingLand = pairRoutes.find((r) => r.routeType !== 'river_way');
+    const existingWater = pairRoutes.find((r) => r.routeType === 'river_way');
+    const fromCity = settlements.find((s) => s.id === fromId);
+    const toCity = settlements.find((s) => s.id === toId);
+
+    // Cycle: None -> Land -> Land + Water (dual channel) -> Disconnect all
+    if (existingLand && existingWater) {
+      const removeIds = new Set(pairRoutes.map((r) => r.id));
+      setRoutes((prev) => prev.filter((r) => !removeIds.has(r.id)));
+      if (selected?.kind === 'route' && removeIds.has(selected.id)) setSelected(null);
+      showToast(`已断开「${fromCity?.name ?? fromId} ⇄ ${toCity?.name ?? toId}」水陆通道`);
+      return;
+    }
+
+    if (existingLand && !existingWater) {
+      handleAddCompanionRoute(fromId, toId, 'river_way');
+      return;
+    }
+
+    if (!existingLand && existingWater) {
+      const adj = voronoi.statsById[fromId]?.adjacencies.find((a) => a.neighborId === toId);
+      const landType: RouteType =
+        adj?.borderType === 'mountain_ridge' ? 'mountain_trail' : 'official_road';
+      handleAddCompanionRoute(fromId, toId, landType);
       return;
     }
 
     // Industry-standard SLG adjacency rule: only territories sharing a real Voronoi border can connect directly
-    const fromCity = settlements.find((s) => s.id === fromId);
-    const toCity = settlements.find((s) => s.id === toId);
     const adj = voronoi.statsById[fromId]?.adjacencies.find((a) => a.neighborId === toId);
 
     if (!adj) {
@@ -307,16 +365,16 @@ export default function App() {
       return;
     }
 
-    const inferredType =
-      adj.borderType === 'river'
-        ? 'river_way'
-        : adj.borderType === 'mountain_ridge'
-          ? 'mountain_trail'
-          : 'official_road';
+    const inferredType: RouteType =
+      adj.borderType === 'mountain_ridge' ? 'mountain_trail' : 'official_road';
+    const labelSuffix = inferredType === 'mountain_trail' ? '山道' : '官道';
+    const autoName = `${(fromCity?.name ?? '').slice(0, 1)}${(toCity?.name ?? '').slice(0, 1)}${labelSuffix}`;
 
-    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}`;
+    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}_land_${Date.now().toString(36).slice(-3)}`;
     const nextRoute: RouteEdge = {
       id,
+      name: autoName,
+      nameSource: 'geographic',
       from: fromId,
       to: toId,
       routeType: inferredType,
@@ -325,9 +383,9 @@ export default function App() {
     setRoutes((prev) => [...prev, nextRoute]);
     setSelected({ kind: 'route', id });
     showToast(
-      `已按真实地形寻路建立「${fromCity?.name} ⇄ ${toCity?.name}」${
-        inferredType === 'river_way' ? '水道' : inferredType === 'mountain_trail' ? '山道' : '官道'
-      }`
+      `已建立「${fromCity?.name} ⇄ ${toCity?.name}」${
+        inferredType === 'mountain_trail' ? '山道陆路' : '官道陆路'
+      }（再次点击可叠加并行水路）`
     );
   };
 
@@ -399,6 +457,11 @@ export default function App() {
         if (ft === 'settlement' && f.geometry?.type === 'Point') {
           const [lon, lat] = f.geometry.coordinates;
           const activeF = (f.properties.faction_active || 'zhou') as FactionId;
+          const rawRegionId = f.properties.geo_region_id;
+          const validRegionId: GeoRegionId | undefined =
+            typeof rawRegionId === 'string' && rawRegionId in GEO_REGIONS
+              ? (rawRegionId as GeoRegionId)
+              : undefined;
           nextSettlements.push({
             id: String(f.id || `city_${nextSettlements.length + 1}`),
             name: String(f.properties.name || '未命名城池'),
@@ -416,6 +479,7 @@ export default function App() {
                     sanjia_fenjin: activeF,
                     zhanguo_qixiong: activeF,
                   },
+            geoRegionId: validRegionId,
             provinceRgb: Array.isArray(f.properties.province_rgb)
               ? f.properties.province_rgb
               : randomDistinctRgb(nextSettlements.length + 10),
@@ -435,8 +499,17 @@ export default function App() {
             note: f.properties.note || '',
           });
         } else if (ft === 'route' && f.properties?.from && f.properties?.to) {
+          const rawNameSource = f.properties.name_source;
+          const nameSource: RouteNameSource | undefined =
+            rawNameSource === 'historical' || rawNameSource === 'geographic'
+              ? rawNameSource
+              : undefined;
           nextRoutes.push({
             id: String(f.id || `route_${nextRoutes.length + 1}`),
+            name: typeof f.properties.name === 'string' && f.properties.name.trim()
+              ? f.properties.name.trim()
+              : undefined,
+            nameSource,
             from: String(f.properties.from),
             to: String(f.properties.to),
             routeType: f.properties.route_type || 'official_road',
@@ -452,13 +525,38 @@ export default function App() {
         return { ok: false, message: '未在文件中检测到 feature_type="settlement" 的城池要素。' };
       }
 
+      const metaEra = parsed.metadata?.era_id;
+      if (typeof metaEra === 'string' && metaEra in ERA_METADATA) {
+        setEra(metaEra as EraId);
+      }
+      const metaCfg = parsed.metadata?.voronoi_config;
+      if (metaCfg && typeof metaCfg === 'object') {
+        setConfig((prev) => ({
+          ...prev,
+          mode: metaCfg.mode === 'euclidean' ? 'euclidean' : 'cost_weighted',
+          slopeWeight: Number.isFinite(Number(metaCfg.slopeWeight))
+            ? Number(metaCfg.slopeWeight)
+            : prev.slopeWeight,
+          mountainPenalty: Number.isFinite(Number(metaCfg.mountainPenalty))
+            ? Number(metaCfg.mountainPenalty)
+            : prev.mountainPenalty,
+          riverPenalty: Number.isFinite(Number(metaCfg.riverPenalty))
+            ? Number(metaCfg.riverPenalty)
+            : prev.riverPenalty,
+          usePaleoGeography:
+            typeof metaCfg.usePaleoGeography === 'boolean'
+              ? metaCfg.usePaleoGeography
+              : prev.usePaleoGeography,
+        }));
+      }
+
       setSettlements(nextSettlements);
       setChokepoints(nextChokepoints);
       setRoutes(nextRoutes);
       setSelected({ kind: 'settlement', id: nextSettlements[0].id });
       return {
         ok: true,
-        message: `导入成功：${nextSettlements.length} 座城池、${nextChokepoints.length} 处关隘、${nextRoutes.length} 条道路。`,
+        message: `无损导入成功：${nextSettlements.length} 座城池（含地理区块）、${nextChokepoints.length} 处关隘、${nextRoutes.length} 条水陆通道（含正式命名）。`,
       };
     } catch {
       return { ok: false, message: 'JSON 解析失败，请确认文件格式有效。' };
@@ -511,14 +609,30 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="shrink-0">
+        {/* Zone 3: Top-Right Import / Export Actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <input
+            ref={demFileInputRef}
+            type="file"
+            accept="image/png,image/webp,image/jpeg"
+            onChange={handleUploadDEM}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => demFileInputRef.current?.click()}
+            title="导入自定义 DEM 高度图 (PNG/WebP/JPEG)"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导入自定义 DEM</span>
+          </button>
           <button
             type="button"
             onClick={handleExportMasterGeoJSON}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Upload className="w-3.5 h-3.5" />
             <span>导出 GeoJSON</span>
           </button>
         </div>
@@ -825,23 +939,8 @@ export default function App() {
               </div>
             </div>
 
-            {/* DEM Import & Reset Actions */}
+            {/* Reset Action */}
             <div className="mt-auto border-t border-[#202B3A] pt-3 flex flex-col gap-2">
-              <input
-                ref={demFileInputRef}
-                type="file"
-                accept="image/png,image/webp,image/jpeg"
-                onChange={handleUploadDEM}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => demFileInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs text-[#CBD5E1] hover:text-[#F5D38E] hover:bg-[#172130] border border-[#243040] rounded transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>导入自定义 DEM (PNG)</span>
-              </button>
               <button
                 type="button"
                 onClick={handleResetDefaults}
@@ -894,6 +993,7 @@ export default function App() {
             onDeleteChokepoint={handleDeleteChokepoint}
             onUpdateRoute={handleUpdateRoute}
             onDeleteRoute={handleDeleteRoute}
+            onAddCompanionRoute={handleAddCompanionRoute}
             onJumpCamera={jumpCamera}
           />
         </div>

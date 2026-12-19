@@ -78,9 +78,14 @@ class MinHeap {
   }
 }
 
-// Simplify polyline using Douglas-Peucker for compact, clean GeoJSON polygons
+// Simplify closed polygon ring using split-at-farthest Douglas-Peucker
 function simplifyRing(pts: [number, number][], epsilon: number): [number, number][] {
   if (pts.length <= 4) return pts;
+
+  const isClosed =
+    pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1];
+  const open = isClosed ? pts.slice(0, -1) : pts.slice();
+  if (open.length < 3) return pts;
 
   const perpDist = (p: [number, number], a: [number, number], b: [number, number]) => {
     const dx = b[0] - a[0];
@@ -92,6 +97,7 @@ function simplifyRing(pts: [number, number][], epsilon: number): [number, number
   };
 
   const dp = (list: [number, number][]): [number, number][] => {
+    if (list.length <= 2) return list;
     let maxD = 0;
     let idx = 0;
     const end = list.length - 1;
@@ -110,18 +116,34 @@ function simplifyRing(pts: [number, number][], epsilon: number): [number, number
     return [list[0], list[end]];
   };
 
-  const simplified = dp(pts);
-  if (simplified.length >= 3) {
-    const first = simplified[0];
-    const last = simplified[simplified.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      simplified.push([first[0], first[1]]);
+  // Split closed ring into two halves at the vertex farthest from open[0]
+  let farIdx = 1;
+  let farDist = -1;
+  for (let i = 1; i < open.length; i++) {
+    const d = Math.hypot(open[i][0] - open[0][0], open[i][1] - open[0][1]);
+    if (d > farDist) {
+      farDist = d;
+      farIdx = i;
     }
   }
-  return simplified;
+
+  const half1 = dp(open.slice(0, farIdx + 1));
+  const half2 = dp(open.slice(farIdx).concat([open[0]]));
+  const merged = half1.slice(0, -1).concat(half2);
+
+  // Guarantee valid closed GeoJSON ring (at least 4 coords = 3 distinct vertices + closing vertex)
+  if (merged.length < 4) {
+    return open.concat([[open[0][0], open[0][1]]]);
+  }
+  const first = merged[0];
+  const last = merged[merged.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    merged.push([first[0], first[1]]);
+  }
+  return merged;
 }
 
-// Moore-neighbor contour tracing for extracting a clean GeoJSON Polygon ring from ownerIndex raster
+// Exact pixel-edge (crack-boundary) contour tracing for extracting clean GeoJSON Polygon outer ring
 function traceTerritoryPolygon(
   ownerIndex: Int16Array,
   targetIdx: number,
@@ -129,58 +151,114 @@ function traceTerritoryPolygon(
   height: number,
   dem: DEMGrid
 ): [number, number][] {
-  // Find topmost-leftmost pixel belonging to targetIdx
-  let startX = -1;
-  let startY = -1;
-  outer: for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (ownerIndex[y * width + x] === targetIdx) {
-        startX = x;
-        startY = y;
-        break outer;
-      }
-    }
-  }
-  if (startX === -1) return [];
-
-  // 8-neighborhood clockwise starting from West
-  const dx = [-1, -1, 0, 1, 1, 1, 0, -1];
-  const dy = [0, -1, -1, -1, 0, 1, 1, 1];
-
   const isOwned = (x: number, y: number) =>
     x >= 0 && x < width && y >= 0 && y < height && ownerIndex[y * width + x] === targetIdx;
 
-  const rawPoints: [number, number][] = [];
-  let cx = startX;
-  let cy = startY;
-  let dir = 0; // came from West (outside)
-  const maxSteps = 2200;
+  // Directed boundary edges along pixel corners (0..width, 0..height), keeping owned pixels on the right
+  // Key = vx + vy * (width + 1)
+  const stride = width + 1;
+  const outEdges = new Map<number, number[]>();
+  const addEdge = (x0: number, y0: number, x1: number, y1: number) => {
+    const k0 = y0 * stride + x0;
+    const k1 = y1 * stride + x1;
+    const list = outEdges.get(k0);
+    if (list) list.push(k1);
+    else outEdges.set(k0, [k1]);
+  };
 
-  for (let step = 0; step < maxSteps; step++) {
-    const [lon, lat] = gridToLonLat(cx, cy, width, height, dem.bounds);
-    rawPoints.push([Number(lon.toFixed(3)), Number(lat.toFixed(3))]);
-
-    let found = false;
-    const startSearch = (dir + 5) % 8; // backtrack slightly to sweep clockwise
-    for (let k = 0; k < 8; k++) {
-      const nd = (startSearch + k) % 8;
-      const nx = cx + dx[nd];
-      const ny = cy + dy[nd];
-      if (isOwned(nx, ny)) {
-        cx = nx;
-        cy = ny;
-        dir = nd;
-        found = true;
-        break;
-      }
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      if (ownerIndex[rowOff + x] !== targetIdx) continue;
+      if (!isOwned(x, y - 1)) addEdge(x, y, x + 1, y); // top: rightwards
+      if (!isOwned(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1); // right: downwards
+      if (!isOwned(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1); // bottom: leftwards
+      if (!isOwned(x - 1, y)) addEdge(x, y + 1, x, y); // left: upwards
     }
-    if (!found) break;
-    if (cx === startX && cy === startY && step > 2) break;
   }
 
-  if (rawPoints.length < 3) return rawPoints;
-  rawPoints.push(rawPoints[0]);
-  return simplifyRing(rawPoints, 0.085);
+  if (outEdges.size === 0) return [];
+
+  // Trace all closed loops and select the outer boundary with largest positive area (clockwise in image space = CCW in lon/lat)
+  let bestLoop: [number, number][] = [];
+  let bestArea = 0;
+
+  while (outEdges.size > 0) {
+    const firstEntry = outEdges.entries().next().value as [number, number[]] | undefined;
+    if (!firstEntry) break;
+    const startKey = firstEntry[0];
+    const loopKeys: number[] = [startKey];
+
+    let prevKey = -1;
+    let currKey = startKey;
+    const maxLoopSteps = width * height * 2;
+
+    for (let step = 0; step < maxLoopSteps; step++) {
+      const nextList = outEdges.get(currKey);
+      if (!nextList || nextList.length === 0) break;
+
+      let chosenIdx = 0;
+      if (nextList.length > 1 && prevKey !== -1) {
+        // Saddle corner: prefer right-most turn in image coords to stay on outer contour without crossing
+        const px = prevKey % stride;
+        const py = Math.floor(prevKey / stride);
+        const cx = currKey % stride;
+        const cy = Math.floor(currKey / stride);
+        const inDx = cx - px;
+        const inDy = cy - py;
+        // Right turn vector in image coords (y-down) is (-inDy, inDx)
+        const rDx = -inDy;
+        const rDy = inDx;
+        for (let i = 0; i < nextList.length; i++) {
+          const nx = nextList[i] % stride;
+          const ny = Math.floor(nextList[i] / stride);
+          if (nx - cx === rDx && ny - cy === rDy) {
+            chosenIdx = i;
+            break;
+          }
+        }
+      }
+
+      const nextKey = nextList.splice(chosenIdx, 1)[0];
+      if (nextList.length === 0) outEdges.delete(currKey);
+
+      prevKey = currKey;
+      currKey = nextKey;
+      loopKeys.push(currKey);
+      if (currKey === startKey) break;
+    }
+
+    if (loopKeys.length >= 4 && loopKeys[0] === loopKeys[loopKeys.length - 1]) {
+      // Signed shoelace area in pixel-corner space (positive = clockwise outer ring in y-down image coords)
+      let area2 = 0;
+      const pts: [number, number][] = [];
+      for (let i = 0; i < loopKeys.length - 1; i++) {
+        const x1 = loopKeys[i] % stride;
+        const y1 = Math.floor(loopKeys[i] / stride);
+        const x2 = loopKeys[i + 1] % stride;
+        const y2 = Math.floor(loopKeys[i + 1] / stride);
+        area2 += x1 * y2 - x2 * y1;
+        // Map pixel-corner (x1, y1) centered on pixel grid to geographic [lon, lat]
+        const [lon, lat] = gridToLonLat(
+          Math.max(0, Math.min(width - 1, x1 - 0.5)),
+          Math.max(0, Math.min(height - 1, y1 - 0.5)),
+          width,
+          height,
+          dem.bounds
+        );
+        pts.push([Number(lon.toFixed(4)), Number(lat.toFixed(4))]);
+      }
+      const signedArea = area2 * 0.5;
+      if (signedArea > bestArea) {
+        bestArea = signedArea;
+        pts.push([pts[0][0], pts[0][1]]);
+        bestLoop = pts;
+      }
+    }
+  }
+
+  if (bestLoop.length < 4) return [];
+  return simplifyRing(bestLoop, 0.055);
 }
 
 export function haversineKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
@@ -193,6 +271,147 @@ export function haversineKm(lon1: number, lat1: number, lon2: number, lat2: numb
       Math.cos((lat2 * Math.PI) / 180) *
       Math.sin(dLon / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export const WATERWAY_HEAT_RGB: [number, number, number] = [44, 174, 240];
+export const WATERWAY_HEX = '#38BDF8';
+
+/**
+ * Single source of truth for land traversal resistance at any DEM pixel.
+ * 1.0 = flat alluvial plain; ~2.5-4.0 = foothills/pass; 5.0+ = steep ridge/cliff.
+ */
+export function evaluateLandTraversalCost(
+  elev: number,
+  slopeVal: number,
+  mtnNorm: number,
+  config: VoronoiConfig
+): number {
+  const elevFactor = elev > 1350 ? ((elev - 1350) / 1350) * 1.55 : 0;
+  const slopePenalty = slopeVal * config.slopeWeight;
+  const mountainPenalty = mtnNorm * mtnNorm * config.mountainPenalty;
+  return 1.0 + slopePenalty + mountainPenalty + elevFactor;
+}
+
+/**
+ * Sample high-resolution (720x564 when real SRTM is loaded) terrain cost at geographic [lon, lat].
+ */
+export function sampleHDTraversalCostAt(
+  dem: DEMGrid,
+  config: VoronoiConfig,
+  lon: number,
+  lat: number,
+  options?: { includeRiverCrossingPenalty?: boolean; riverPenaltyScale?: number }
+): { cost: number; isLand: boolean; isRiver: boolean; elev: number } {
+  const includeRiver = options?.includeRiverCrossingPenalty ?? false;
+  const riverScale = options?.riverPenaltyScale ?? 0.55;
+
+  if (dem.hdVisual) {
+    const hd = dem.hdVisual;
+    const [hx, hy] = lonLatToGrid(lon, lat, hd.width, hd.height, dem.bounds);
+    const ix = Math.max(0, Math.min(hd.width - 1, Math.round(hx)));
+    const iy = Math.max(0, Math.min(hd.height - 1, Math.round(hy)));
+    const idx = iy * hd.width + ix;
+    const land = hd.isLand[idx] === 1;
+    const elev = hd.elevation[idx];
+    const river = hd.isRiver[idx] === 1;
+    if (!land) return { cost: 9999, isLand: false, isRiver: false, elev };
+    let cost = evaluateLandTraversalCost(
+      elev,
+      hd.slope[idx],
+      hd.isMountainBarrier[idx] / 255,
+      config
+    );
+    if (includeRiver && river) {
+      cost += config.riverPenalty * riverScale;
+    }
+    return { cost, isLand: true, isRiver: river, elev };
+  }
+
+  const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
+  const ix = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
+  const iy = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
+  const idx = iy * dem.width + ix;
+  const land = dem.isLand[idx] === 1;
+  const elev = dem.elevation[idx];
+  const river = dem.isRiver[idx] === 1;
+  if (!land) return { cost: 9999, isLand: false, isRiver: false, elev };
+  let cost = evaluateLandTraversalCost(
+    elev,
+    dem.slope[idx],
+    dem.isMountainBarrier[idx] / 255,
+    config
+  );
+  if (includeRiver && river) {
+    cost += config.riverPenalty * riverScale;
+  }
+  return { cost, isLand: true, isRiver: river, elev };
+}
+
+function lerpRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number
+): [number, number, number] {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
+/**
+ * Standardized Traffic-Heatmap Color Scale (shared 1:1 by both the 720x564 Cost Heatmap and Road Segments):
+ * Green (畅通平原) -> Yellow-Green (微丘) -> Amber Yellow (丘陵/渡口) -> Orange (峻岭) -> Vivid Red (险峻绝壁)
+ */
+export function costToTrafficRgb(
+  cost: number,
+  variant: 'raster' | 'route' = 'raster'
+): [number, number, number] {
+  if (cost > 500) return [12, 24, 40];
+
+  const stops: [number, [number, number, number]][] =
+    variant === 'route'
+      ? [
+          [1.0, [34, 197, 94]],   // 畅通翠绿 (#22C55E)
+          [1.65, [132, 204, 22]], // 平缓黄绿 (#84CC16)
+          [2.65, [250, 204, 21]], // 丘陵琥珀黄 (#FACC15)
+          [3.9, [249, 115, 22]],  // 峻岭橙红 (#F97316)
+          [5.6, [239, 68, 68]],   // 险峻猩红 (#EF4444)
+        ]
+      : [
+          [1.0, [26, 134, 82]],   // 深翠绿（叠合山影后极清晰）
+          [1.7, [104, 168, 52]],  // 黄绿
+          [2.75, [218, 176, 42]], // 琥珀黄
+          [4.2, [224, 102, 34]],  // 橙红
+          [6.4, [206, 42, 46]],   // 猩红绝壁
+        ];
+
+  if (cost <= stops[0][0]) return stops[0][1];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [c0, rgb0] = stops[i];
+    const [c1, rgb1] = stops[i + 1];
+    if (cost <= c1) {
+      return lerpRgb(rgb0, rgb1, (cost - c0) / (c1 - c0));
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+export function costToRouteHex(cost: number): string {
+  const [r, g, b] = costToTrafficRgb(cost, 'route');
+  return `rgb(${r},${g},${b})`;
+}
+
+export function getCostDifficultyLabel(cost: number, isLand: boolean, isRiver: boolean): {
+  label: string;
+  colorClass: string;
+} {
+  if (!isLand) return { label: '海域', colorClass: 'text-[#64748B]' };
+  if (isRiver) return { label: '水路通道', colorClass: 'text-[#38BDF8]' };
+  if (cost < 1.9) return { label: '畅通平途', colorClass: 'text-[#4ADE80]' };
+  if (cost < 3.5) return { label: '丘陵缓阻', colorClass: 'text-[#FACC15]' };
+  return { label: '险峻难行', colorClass: 'text-[#F87171]' };
 }
 
 function chaikinSmooth(pts: [number, number][], iterations = 2): [number, number][] {
@@ -275,10 +494,10 @@ function findTerrainSegmentAStar(
     const e = elevation[idx];
 
     if (routeType === 'river_way') {
-      // Strongly prefer hugging actual river valleys & major waterways
-      if (isRiver[idx]) return 0.24;
-      const elevPen = e > 700 ? ((e - 700) / 600) * 3.0 : 0;
-      return 1.55 + s * 8.5 + m * m * 16.0 + elevPen;
+      // Strongly prefer hugging actual river valleys & navigable waterways
+      if (isRiver[idx]) return 0.16;
+      const elevPen = e > 700 ? ((e - 700) / 600) * 3.5 : 0;
+      return 2.0 + s * 9.5 + m * m * 18.0 + elevPen;
     }
 
     const elevPen = e > 1100 ? ((e - 1100) / 900) * 2.2 : 0;
@@ -294,7 +513,7 @@ function findTerrainSegmentAStar(
   };
 
   // Admissible heuristic scale (minimum possible step cost)
-  const hScale = routeType === 'river_way' ? 0.24 : 0.92;
+  const hScale = routeType === 'river_way' ? 0.16 : 0.92;
   const heuristic = (x: number, y: number): number => {
     const dx = (x - ex) * 0.85;
     const dy = y - ey;
@@ -448,11 +667,27 @@ export function computeRouteMetrics(
   dem: DEMGrid,
   config: VoronoiConfig,
   pathCoords?: [number, number][]
-): { distanceKm: number; travelCost: number; maxElevationM: number; crossesMountain: boolean; crossesRiver: boolean } {
+): {
+  distanceKm: number;
+  travelCost: number;
+  maxElevationM: number;
+  maxSegmentCost: number;
+  crossesMountain: boolean;
+  crossesRiver: boolean;
+  difficultyBreakdown: { smooth: number; moderate: number; hard: number };
+} {
   const a = settlementsById[route.from];
   const b = settlementsById[route.to];
   if (!a || !b) {
-    return { distanceKm: 0, travelCost: 0, maxElevationM: 0, crossesMountain: false, crossesRiver: false };
+    return {
+      distanceKm: 0,
+      travelCost: 0,
+      maxElevationM: 0,
+      maxSegmentCost: 1,
+      crossesMountain: false,
+      crossesRiver: false,
+      difficultyBreakdown: { smooth: 1, moderate: 0, hard: 0 },
+    };
   }
 
   const pts: [number, number][] =
@@ -466,38 +701,53 @@ export function computeRouteMetrics(
   let totalDistKm = 0;
   let weightedCostKm = 0;
   let maxElev = 0;
+  let maxSegCost = 1;
   let mtnHits = 0;
   let riverHits = 0;
+  let smoothKm = 0;
+  let moderateKm = 0;
+  let hardKm = 0;
 
   for (let s = 0; s < pts.length - 1; s++) {
     const [lon1, lat1] = pts[s];
     const [lon2, lat2] = pts[s + 1];
     const segKm = haversineKm(lon1, lat1, lon2, lat2);
     totalDistKm += segKm;
-    const subSteps = Math.max(1, Math.round(segKm / 12));
+    const subSteps = Math.max(1, Math.round(segKm / 10));
+    const subKm = segKm / subSteps;
 
     for (let i = 0; i < subSteps; i++) {
       const t = (i + 0.5) / subSteps;
       const lon = lon1 + (lon2 - lon1) * t;
       const lat = lat1 + (lat2 - lat1) * t;
-      const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
-      const x = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
-      const y = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
-      const idx = y * dem.width + x;
+      const sample = sampleHDTraversalCostAt(dem, config, lon, lat, {
+        includeRiverCrossingPenalty: route.routeType !== 'river_way',
+        riverPenaltyScale: 0.45,
+      });
 
-      const elev = dem.elevation[idx];
-      if (elev > maxElev) maxElev = elev;
-      const mtn = dem.isMountainBarrier[idx] / 255;
-      if (mtn > 0.35) mtnHits++;
-      if (dem.isRiver[idx]) riverHits++;
+      if (sample.elev > maxElev) maxElev = sample.elev;
+      if (sample.isRiver) riverHits++;
 
-      let stepMult = 1 + dem.slope[idx] * config.slopeWeight * 0.55 + mtn * (config.mountainPenalty * 0.22);
-      if (route.routeType === 'river_way') stepMult *= 0.62;
-      if (route.routeType === 'mountain_trail') stepMult *= 1.15;
-      weightedCostKm += (segKm / subSteps) * stepMult;
+      const segCost = route.routeType === 'river_way' ? 0.65 : sample.cost;
+      if (segCost > maxSegCost) maxSegCost = segCost;
+      if (segCost > 3.2) mtnHits++;
+
+      if (route.routeType === 'river_way') {
+        smoothKm += subKm;
+        weightedCostKm += subKm * 0.62;
+      } else {
+        if (segCost < 1.9) smoothKm += subKm;
+        else if (segCost < 3.5) moderateKm += subKm;
+        else hardKm += subKm;
+
+        let stepMult = 1 + (segCost - 1) * 0.48;
+        if (route.routeType === 'mountain_trail') stepMult *= 1.12;
+        weightedCostKm += subKm * stepMult;
+      }
     }
   }
 
+  const denom = Math.max(1e-3, totalDistKm);
   // Approximate ancient army marching days (~28 km/day on flat plains)
   const travelDays = weightedCostKm / 28;
 
@@ -505,8 +755,14 @@ export function computeRouteMetrics(
     distanceKm: Math.round(totalDistKm),
     travelCost: Number(travelDays.toFixed(1)),
     maxElevationM: Math.round(maxElev),
+    maxSegmentCost: Number(maxSegCost.toFixed(1)),
     crossesMountain: mtnHits >= 2 || maxElev > 1150,
     crossesRiver: riverHits >= 1,
+    difficultyBreakdown: {
+      smooth: Number((smoothKm / denom).toFixed(2)),
+      moderate: Number((moderateKm / denom).toFixed(2)),
+      hard: Number((hardKm / denom).toFixed(2)),
+    },
   };
 }
 
@@ -527,18 +783,20 @@ export function computeVoronoiTerritories(
   distanceCost.fill(Infinity);
   const borderMask = new Uint8Array(total);
 
-  // 1. Build per-pixel traversal cost raster
+  // 1. Build per-pixel traversal cost raster using the unified land traversal cost formula
   for (let i = 0; i < total; i++) {
     if (!isLand[i]) {
       costField[i] = 9999;
       continue;
     }
-    const mtnNorm = isMountainBarrier[i] / 255;
-    const elevFactor = elevation[i] > 1400 ? ((elevation[i] - 1400) / 1400) * 1.4 : 0;
-    const slopePenalty = slope[i] * config.slopeWeight;
-    const mountainPenalty = mtnNorm * mtnNorm * config.mountainPenalty;
+    const baseLand = evaluateLandTraversalCost(
+      elevation[i],
+      slope[i],
+      isMountainBarrier[i] / 255,
+      config
+    );
     const riverPenalty = isRiver[i] ? config.riverPenalty : 0;
-    costField[i] = 1.0 + slopePenalty + mountainPenalty + riverPenalty + elevFactor;
+    costField[i] = baseLand + riverPenalty;
   }
 
   if (settlements.length > 0) {
@@ -710,11 +968,13 @@ export function computeVoronoiTerritories(
     }
   }
 
-  // Build route lookup for linking auto-detected adjacencies to explicit route edges
-  const routeLookup = new Map<string, string>();
+  // Build dual-channel route lookups (land + waterway) for linking auto-detected adjacencies
+  const landRouteLookup = new Map<string, string>();
+  const waterRouteLookup = new Map<string, string>();
   for (const r of routes) {
-    routeLookup.set(`${r.from}|${r.to}`, r.id);
-    routeLookup.set(`${r.to}|${r.from}`, r.id);
+    const targetMap = r.routeType === 'river_way' ? waterRouteLookup : landRouteLookup;
+    targetMap.set(`${r.from}|${r.to}`, r.id);
+    targetMap.set(`${r.to}|${r.from}`, r.id);
   }
 
   // Approximate km² per grid pixel at 34°N
@@ -733,7 +993,8 @@ export function computeVoronoiTerritories(
 
     const idA = settlements[rec.a].id;
     const idB = settlements[rec.b].id;
-    const linkedRouteId = routeLookup.get(`${idA}|${idB}`);
+    const linkedRouteId = landRouteLookup.get(`${idA}|${idB}`);
+    const linkedWaterRouteId = waterRouteLookup.get(`${idA}|${idB}`);
 
     adjByIdx[rec.a].push({
       neighborId: idB,
@@ -741,6 +1002,7 @@ export function computeVoronoiTerritories(
       borderType,
       passableWithoutChokepoint: borderType === 'plain',
       linkedRouteId,
+      linkedWaterRouteId,
     });
     adjByIdx[rec.b].push({
       neighborId: idA,
@@ -748,6 +1010,7 @@ export function computeVoronoiTerritories(
       borderType,
       passableWithoutChokepoint: borderType === 'plain',
       linkedRouteId,
+      linkedWaterRouteId,
     });
   }
 

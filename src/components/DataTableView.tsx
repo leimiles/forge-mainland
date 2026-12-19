@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { MapPin, Search } from 'lucide-react';
-import { FACTIONS } from '../data/warringStatesData';
+import { FACTIONS, getRouteDisplayName } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
 import { computeRouteMetrics } from '../engine/voronoiEngine';
 import {
@@ -95,6 +95,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
       if (!a || !b) return false;
       if (!q) return true;
       return (
+        getRouteDisplayName(r, settlementsById).toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         b.name.toLowerCase().includes(q) ||
         (r.note || '').toLowerCase().includes(q)
@@ -288,13 +289,14 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
-                  <th className="py-2.5 px-3.5 font-medium">战略通道</th>
-                  <th className="py-2.5 px-3 font-medium">路径类型</th>
+                  <th className="py-2.5 px-3.5 font-medium">通道名称</th>
+                  <th className="py-2.5 px-3 font-medium">起止城池</th>
+                  <th className="py-2.5 px-3 font-medium">类型 / 依据</th>
                   <th className="py-2.5 px-3 font-medium">途经关隘</th>
                   <th className="py-2.5 px-3 font-medium text-right">测地距离</th>
                   <th className="py-2.5 px-3 font-medium text-right">预估行军</th>
-                  <th className="py-2.5 px-3 font-medium text-right">沿途最高海拔</th>
-                  <th className="py-2.5 px-3 font-medium">备注</th>
+                  <th className="py-2.5 px-3 font-medium text-right">最高海拔</th>
+                  <th className="py-2.5 px-3 font-medium">考据备注</th>
                   <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
                 </tr>
               </thead>
@@ -303,6 +305,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   const a = settlementsById[r.from];
                   const b = settlementsById[r.to];
                   const m = computeRouteMetrics(r, settlementsById, dem, config, routePaths[r.id]);
+                  const routeName = getRouteDisplayName(r, settlementsById);
                   const cpNames = r.chokepointIds
                     .map((cid) => chokepointsById[cid]?.name)
                     .filter(Boolean)
@@ -314,14 +317,29 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       className="hover:bg-[#172231] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">
+                        <span className={r.routeType === 'river_way' ? 'text-[#7DD3FC]' : 'text-[#E6EDF3]'}>
+                          {routeName}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#CBD5E1]">
                         {a?.name} ⇄ {b?.name}
                       </td>
                       <td className="py-2.5 px-3 text-[#94A3B8]">
-                        {r.routeType === 'official_road'
-                          ? '驰道官道'
-                          : r.routeType === 'mountain_trail'
-                            ? '山间栈道'
-                            : '水路航道'}
+                        <span>
+                          {r.routeType === 'official_road'
+                            ? '官道'
+                            : r.routeType === 'mountain_trail'
+                              ? '山道'
+                              : '水路'}
+                        </span>
+                        <span className="mx-1 text-[#475569]">·</span>
+                        <span
+                          className={
+                            r.nameSource === 'historical' ? 'text-[#E5A93B]' : 'text-[#7D8FA6]'
+                          }
+                        >
+                          {r.nameSource === 'historical' ? '史籍专名' : '地理通名'}
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 text-[#E5A93B]">{cpNames || '—'}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">

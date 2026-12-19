@@ -2,10 +2,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, Upload } from 'lucide-react';
 import {
   buildEngineRuntimeJSON,
-  buildHexBakedSample,
+  buildGeoRegionRasterManifest,
   buildMasterGeoJSON,
   buildParadoxFormat,
+  renderCostFieldGrayscaleDataUrl,
+  renderCostHeatmapDataUrl,
+  renderDemHeightmapDataUrl,
   renderProvinceIdBitmapDataUrl,
+  triggerDataUrlDownload,
   triggerFileDownload,
 } from '../engine/exporters';
 import {
@@ -29,8 +33,16 @@ interface SchemaViewProps {
   onImportGeoJSON: (raw: string) => { ok: boolean; message: string };
 }
 
-type FormatKey = 'geojson' | 'paradox' | 'engine' | 'hex';
-type GeoFilterKey = 'all' | 'settlement' | 'chokepoint' | 'route' | 'territory';
+type FormatKey = 'geojson' | 'paradox' | 'engine' | 'raster_regions';
+type GeoFilterKey =
+  | 'all'
+  | 'settlement'
+  | 'chokepoint'
+  | 'route'
+  | 'territory'
+  | 'river'
+  | 'marsh'
+  | 'mountain_ridge';
 
 export const SchemaView: React.FC<SchemaViewProps> = ({
   settlements,
@@ -48,6 +60,9 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const hdWidth = dem.hdVisual?.width ?? dem.width;
+  const hdHeight = dem.hdVisual?.height ?? dem.height;
+
   const masterGeoJSON = useMemo(
     () => buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config),
     [settlements, chokepoints, routes, dem, voronoi, era, config]
@@ -63,15 +78,26 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     [settlements, chokepoints, routes, dem, voronoi, era, config]
   );
 
-  const hexSample = useMemo(
-    () => buildHexBakedSample(settlements, chokepoints, dem, voronoi),
-    [settlements, chokepoints, dem, voronoi]
+  const rasterManifest = useMemo(
+    () => buildGeoRegionRasterManifest(settlements, routes, dem, voronoi, era, config),
+    [settlements, routes, dem, voronoi, era, config]
   );
 
   const provincePngUrl = useMemo(() => {
     if (activeFormat !== 'paradox') return '';
     return renderProvinceIdBitmapDataUrl(settlements, voronoi);
   }, [activeFormat, settlements, voronoi]);
+
+  const rasterPreviews = useMemo(() => {
+    if (activeFormat !== 'raster_regions') {
+      return { costHeatmap: '', costRaw: '', demHeight: '' };
+    }
+    return {
+      costHeatmap: renderCostHeatmapDataUrl(dem, config),
+      costRaw: renderCostFieldGrayscaleDataUrl(dem, config),
+      demHeight: renderDemHeightmapDataUrl(dem),
+    };
+  }, [activeFormat, dem, config]);
 
   const displayedText = useMemo(() => {
     if (activeFormat === 'geojson') {
@@ -90,13 +116,13 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
       );
     }
     if (activeFormat === 'paradox') {
-      return `# 1. definition.csv (行省/城池 RGB ID 映射表)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (关隘与渡口特殊邻接表)\n${paradoxData.adjacenciesCsv}`;
+      return `# 1. definition.csv (行省/城池 RGB 映射表，含所属地理区块)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (水陆双通道与关隘正式命名邻接表)\n${paradoxData.adjacenciesCsv}`;
     }
     if (activeFormat === 'engine') {
       return JSON.stringify(engineRuntime, null, 2);
     }
-    return JSON.stringify(hexSample, null, 2);
-  }, [activeFormat, geoFilter, masterGeoJSON, paradoxData, engineRuntime, hexSample]);
+    return JSON.stringify(rasterManifest, null, 2);
+  }, [activeFormat, geoFilter, masterGeoJSON, paradoxData, engineRuntime, rasterManifest]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(displayedText);
@@ -121,18 +147,10 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
       );
     } else {
       triggerFileDownload(
-        `rtk11_hex_baked_sample.json`,
-        JSON.stringify(hexSample, null, 2)
+        `geo_regions_raster_manifest_${era}.json`,
+        JSON.stringify(rasterManifest, null, 2)
       );
     }
-  };
-
-  const handleDownloadProvincePng = () => {
-    if (!provincePngUrl) return;
-    const a = document.createElement('a');
-    a.href = provincePngUrl;
-    a.download = 'provinces.png';
-    a.click();
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -142,7 +160,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     reader.onload = () => {
       const res = onImportGeoJSON(String(reader.result || ''));
       setImportFeedback(res.message);
-      setTimeout(() => setImportFeedback(null), 4000);
+      setTimeout(() => setImportFeedback(null), 4500);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -151,28 +169,39 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   const formatCards: { key: FormatKey; title: string; subtitle: string; filename: string }[] = [
     {
       key: 'geojson',
-      title: '标准 GeoJSON 主数据',
-      subtitle: '兼容 QGIS / WebGIS 校准，含城池、关隘、道路与实时追踪的 Voronoi 多边形',
-      filename: 'world_master.geojson',
+      title: '全量 GeoJSON 主数据',
+      subtitle: '含城池、关隘、水陆双通道（带逐段阻力）、辖区面、古河道、古泽、山脉与 12 大地理区块',
+      filename: `warring_states_${era}_master.geojson`,
     },
     {
-      key: 'paradox',
-      title: 'Paradox 风格（P 社管线）',
-      subtitle: 'provinces.png RGB 区域位图 + definition.csv + adjacencies.csv 关隘邻接表',
-      filename: 'definition.csv + provinces.png',
+      key: 'raster_regions',
+      title: '地理区块与高清栅格包',
+      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 高程图与 12 大地理区块清单`,
+      filename: 'manifest.json + 3×PNG',
     },
     {
       key: 'engine',
       title: 'SLG 引擎运行时拓扑',
-      subtitle: '剥离地理冗余，直接供 Unity / Unreal / Godot 寻路与战略 AI 读取的紧凑图',
-      filename: 'slg_runtime_topology.json',
+      subtitle: '供 Unity / Unreal / Godot 读取的完整图结构，含大区、通道命名、路段难度与自然河山坐标',
+      filename: `slg_runtime_topology_${era}.json`,
     },
     {
-      key: 'hex',
-      title: '三国志 11 格网烘焙样本',
-      subtitle: '展示校准后的矢量与 DEM 如何作为下游输入，自动切片为六边形战棋属性表',
-      filename: 'rtk11_hex_sample.json',
+      key: 'paradox',
+      title: 'Paradox 风格（P 社管线）',
+      subtitle: 'provinces.png RGB 索引位图 + 含地理区块的 definition.csv + 含水陆通道命名的 adjacencies.csv',
+      filename: 'definition.csv + adjacencies.csv + PNG',
     },
+  ];
+
+  const geoFilters: [GeoFilterKey, string][] = [
+    ['all', '全部要素'],
+    ['settlement', '城池'],
+    ['chokepoint', '关隘'],
+    ['route', '通道'],
+    ['territory', '疆域面'],
+    ['river', '河道'],
+    ['marsh', '古泽'],
+    ['mountain_ridge', '山脉'],
   ];
 
   return (
@@ -180,9 +209,9 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
       {/* Left Format Selector */}
       <aside className="w-[300px] shrink-0 h-full bg-[#111822] border-r border-[#243040] p-4 flex flex-col gap-5 overflow-y-auto">
         <div>
-          <h2 className="text-sm font-semibold text-[#E6EDF3]">输出格式与行业规范</h2>
+          <h2 className="text-sm font-semibold text-[#E6EDF3]">全量结构化导出</h2>
           <p className="mt-1.5 text-xs text-[#8B9BB0] leading-relaxed">
-            所有格式均由当前校准的地图状态实时编译生成。你可以先用 GeoJSON 迭代考据，再导出各引擎目标产物。
+            矢量拓扑、地理区块、自然河山与高清通行热图栅格均由当前地图状态实时编译，支持无损导出与回读。
           </p>
         </div>
 
@@ -201,7 +230,9 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
                 }`}
               >
                 <div className="text-xs font-semibold">{item.title}</div>
-                <div className="text-[11px] font-mono text-[#D99B26]/90 mt-1">{item.filename}</div>
+                <div className="text-[11px] font-mono text-[#D99B26]/90 mt-1 truncate">
+                  {item.filename}
+                </div>
                 <div className="text-[11px] text-[#7D8FA6] mt-1.5 leading-relaxed">
                   {item.subtitle}
                 </div>
@@ -210,11 +241,11 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
           })}
         </div>
 
-        {/* GeoJSON Round-trip Import */}
+        {/* Lossless GeoJSON Round-trip Import */}
         <div className="mt-auto border-t border-[#202B3A] pt-4">
           <div className="text-xs font-medium text-[#CBD5E1] mb-1.5">导入已有 GeoJSON 校准稿</div>
           <p className="text-[11px] text-[#7D8FA6] mb-3 leading-relaxed">
-            支持导入本工具导出或经 QGIS 微调的 GeoJSON 文件，还原城池、关隘与道路拓扑。
+            无损还原城池、地理区块、关隘、水陆通道正式名称、命名依据与时代校准参数。
           </p>
           <input
             ref={fileInputRef}
@@ -228,38 +259,30 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
             onClick={() => fileInputRef.current?.click()}
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-[#182230] hover:bg-[#213044] border border-[#2C3B4E] rounded-md text-[#E6EDF3] transition-colors cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" />
             <span>导入 GeoJSON 文件</span>
           </button>
           {importFeedback && (
-            <div className="mt-2 text-[11px] text-[#E5A93B]">{importFeedback}</div>
+            <div className="mt-2 text-[11px] text-[#E5A93B] leading-relaxed">{importFeedback}</div>
           )}
         </div>
       </aside>
 
-      {/* Main Live Code & Bitmap Inspector */}
-      <main className="flex-1 h-full flex flex-col overflow-hidden">
+      {/* Main Live Code & Raster Inspector */}
+      <main className="flex-1 h-full flex flex-col overflow-hidden min-w-0">
         <div className="px-5 py-3 border-b border-[#202B3A] bg-[#0E151E] flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="text-xs font-medium text-[#CBD5E1] whitespace-nowrap">
+          <div className="flex items-center gap-3 min-w-0 overflow-x-auto">
+            <span className="text-xs font-medium text-[#CBD5E1] whitespace-nowrap shrink-0">
               {formatCards.find((f) => f.key === activeFormat)?.title}
             </span>
             {activeFormat === 'geojson' && (
-              <div className="flex items-center gap-1 p-0.5 bg-[#090F16] border border-[#202B3A] rounded-md">
-                {(
-                  [
-                    ['all', '全部要素'],
-                    ['settlement', '城池'],
-                    ['chokepoint', '关隘'],
-                    ['route', '道路'],
-                    ['territory', 'Voronoi 疆域面'],
-                  ] as [GeoFilterKey, string][]
-                ).map(([k, label]) => (
+              <div className="flex items-center gap-1 p-0.5 bg-[#090F16] border border-[#202B3A] rounded-md shrink-0">
+                {geoFilters.map(([k, label]) => (
                   <button
                     key={k}
                     type="button"
                     onClick={() => setGeoFilter(k)}
-                    className={`px-2.5 py-1 text-[11px] rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       geoFilter === k
                         ? 'bg-[#1D2A3A] text-[#F5D38E] font-medium'
                         : 'text-[#8B9BB0] hover:text-[#E6EDF3]'
@@ -273,27 +296,109 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-mono text-[#64748B] tabular-nums mr-1">
+            <span className="text-[11px] font-mono text-[#64748B] tabular-nums mr-1 whitespace-nowrap">
               {(new Blob([displayedText]).size / 1024).toFixed(1)} KB
             </span>
             <button
               type="button"
               onClick={handleCopy}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#4ADE80]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-[#4ADE80]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
               <span>{copied ? '已复制' : '复制文本'}</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadCurrent}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded transition-colors whitespace-nowrap cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>下载当前产物</span>
+              <Upload className="w-3.5 h-3.5" />
+              <span>导出当前文本</span>
             </button>
           </div>
         </div>
+
+        {/* GeoJSON Feature Count Summary Bar */}
+        {activeFormat === 'geojson' && (
+          <div className="px-5 py-2 bg-[#0C121A] border-b border-[#1D2735] flex items-center gap-2 text-[11px] text-[#8B9BB0] font-mono tabular-nums overflow-x-auto shrink-0">
+            <span>城池 {masterGeoJSON.metadata.counts.settlements}</span>
+            <span aria-hidden="true">·</span>
+            <span>关隘 {masterGeoJSON.metadata.counts.chokepoints}</span>
+            <span aria-hidden="true">·</span>
+            <span>水陆通道 {masterGeoJSON.metadata.counts.routes}</span>
+            <span aria-hidden="true">·</span>
+            <span>疆域面 {masterGeoJSON.metadata.counts.territories}</span>
+            <span aria-hidden="true">·</span>
+            <span>古河道 {masterGeoJSON.metadata.counts.rivers}</span>
+            <span aria-hidden="true">·</span>
+            <span>古泽 {masterGeoJSON.metadata.counts.marshes}</span>
+            <span aria-hidden="true">·</span>
+            <span>山脉 {masterGeoJSON.metadata.counts.mountain_ridges}</span>
+            <span aria-hidden="true">·</span>
+            <span>地理区块 {masterGeoJSON.metadata.counts.geo_regions}</span>
+          </div>
+        )}
+
+        {/* HD Raster Exports Preview Strip */}
+        {activeFormat === 'raster_regions' && (
+          <div className="px-5 py-4 bg-[#0D141C] border-b border-[#202B3A] grid grid-cols-3 gap-4 shrink-0">
+            {[
+              {
+                title: '高清通行代价热图',
+                meta: `${hdWidth}×${hdHeight} · 绿/黄/红可视化 + 山影水系`,
+                filename: `cost_heatmap_visual_${hdWidth}x${hdHeight}.png`,
+                url: rasterPreviews.costHeatmap,
+              },
+              {
+                title: '引擎阻力灰度图',
+                meta: `${hdWidth}×${hdHeight} · 线性 1.0–8.0 通行阻力`,
+                filename: `cost_field_raw_${hdWidth}x${hdHeight}.png`,
+                url: rasterPreviews.costRaw,
+              },
+              {
+                title: '当前 DEM 高程图',
+                meta: `${hdWidth}×${hdHeight} · 线性 0–4500m 卫星/自定义高度`,
+                filename: `dem_heightmap_${hdWidth}x${hdHeight}.png`,
+                url: rasterPreviews.demHeight,
+              },
+            ].map((item) => (
+              <div
+                key={item.filename}
+                className="flex items-center gap-3 p-3 rounded-md bg-[#111822] border border-[#243040] min-w-0"
+              >
+                {item.url ? (
+                  <img
+                    src={item.url}
+                    alt={item.title}
+                    className="w-[104px] h-[82px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16] object-cover"
+                  />
+                ) : (
+                  <div className="w-[104px] h-[82px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16]" />
+                )}
+                <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-[#E6EDF3] truncate">{item.title}</div>
+                  <div className="text-[11px] text-[#8B9BB0] tabular-nums leading-snug">
+                    {item.meta}
+                  </div>
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => triggerDataUrlDownload(item.filename, item.url)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>导出 PNG</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Paradox Province ID Bitmap Preview Banner */}
         {activeFormat === 'paradox' && provincePngUrl && (
@@ -309,16 +414,16 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
                 provinces.png — 无抗锯齿唯一 RGB 索引位图（Clausewitz 引擎标准）
               </div>
               <p className="text-xs text-[#8B9BB0] leading-relaxed">
-                Paradox（欧陆风云、十字军之王、维多利亚）核心地图机制：每个城池/省份在位图中拥有唯一的精确 RGB 值，引擎通过读取像素 RGB 与下方 <code className="text-[#CBD5E1]">definition.csv</code> 对照实现 O(1) 像素级归属查询与边界自动提取。
+                Paradox（欧陆风云、十字军之王、维多利亚）核心地图机制：每个城池/省份在位图中拥有唯一的精确 RGB 值，引擎通过读取像素 RGB 与下方 <code className="text-[#CBD5E1]">definition.csv</code>（已含地理区块列）及 <code className="text-[#CBD5E1]">adjacencies.csv</code>（已含水陆通道正式名）对照实现像素级归属查询。
               </p>
               <div>
                 <button
                   type="button"
-                  onClick={handleDownloadProvincePng}
+                  onClick={() => triggerDataUrlDownload('provinces.png', provincePngUrl)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>下载 provinces.png ({voronoi.width}×{voronoi.height})</span>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>导出 provinces.png ({voronoi.width}×{voronoi.height})</span>
                 </button>
               </div>
             </div>

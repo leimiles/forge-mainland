@@ -700,21 +700,9 @@ export function buildDEMFromRaster(
     }
   }
 
-  // 3. Downsample cleanly to 240x188 analysis grid for real-time Dijkstra Voronoi
-  const width = DEM_WIDTH;
-  const height = DEM_HEIGHT;
-  const total = width * height;
-
-  const elevation = new Float32Array(total);
-  const isLand = new Uint8Array(total);
-  const isRiver = new Uint8Array(total);
-  const isMountainBarrier = new Uint8Array(total);
-  const slope = new Float32Array(total);
-  const hillshade = new Uint8Array(total);
-
   const activeRivers = getActiveRivers(usePaleoGeography);
 
-  // Calibrated real SRTM mountain pass corridors so narrow 200m canyons are not smeared shut during 3x3 downsampling
+  // Calibrated real SRTM mountain pass corridors so narrow 200m canyons are preserved clearly in both HD and analysis grids
   const calibratedPasses: [number, number, number][] = [
     [110.88, 34.67, 0.24], // 函谷关
     [110.61, 33.63, 0.22], // 武关
@@ -726,6 +714,136 @@ export function buildDEMFromRaster(
     [118.67, 36.18, 0.20], // 穆陵关
     [110.72, 30.95, 0.24], // 捍关 / 长江三峡
   ];
+
+  // 2b. Compute crisp 720x564 HD mountain barriers & river/marsh corridors for HD cost heatmap & exact road sampling
+  const hdIsRiver = new Uint8Array(hdTotal);
+  const hdMountainBarrier = new Uint8Array(hdTotal);
+
+  for (let y = 0; y < hdH; y++) {
+    const lat = bounds.latMax - (y / (hdH - 1)) * (bounds.latMax - bounds.latMin);
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(hdH - 1, y + 1);
+    for (let x = 0; x < hdW; x++) {
+      const idx = y * hdW + x;
+      if (!hdIsLand[idx]) continue;
+
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(hdW - 1, x + 1);
+      const eC = hdElevation[idx];
+      let minE = eC;
+      let maxE = eC;
+      const eL = hdElevation[y * hdW + xm];
+      const eR = hdElevation[y * hdW + xp];
+      const eU = hdElevation[ym * hdW + x];
+      const eD = hdElevation[yp * hdW + x];
+      if (eL < minE) minE = eL; if (eL > maxE) maxE = eL;
+      if (eR < minE) minE = eR; if (eR > maxE) maxE = eR;
+      if (eU < minE) minE = eU; if (eU > maxE) maxE = eU;
+      if (eD < minE) minE = eD; if (eD > maxE) maxE = eD;
+
+      const localRelief = Math.max(0, maxE - minE);
+      const reliefBarrier = Math.max(0, Math.min(1, (localRelief - 170) / 620));
+      const slopeBarrier = Math.max(0, Math.min(1, (hdSlope[idx] - 0.12) / 0.44));
+      const alpineBarrier = Math.max(0, Math.min(1, (eC - 1350) / 1750));
+      let barrier = Math.min(1, slopeBarrier * 0.62 + reliefBarrier * 0.44 + alpineBarrier * 0.46);
+
+      const lon = bounds.lonMin + (x / (hdW - 1)) * (bounds.lonMax - bounds.lonMin);
+      for (let p = 0; p < calibratedPasses.length; p++) {
+        const [plon, plat, prad] = calibratedPasses[p];
+        const dl = lon - plon;
+        const da = lat - plat;
+        if (Math.abs(dl) < prad && Math.abs(da) < prad) {
+          const d2 = dl * dl + da * da;
+          if (d2 < prad * prad) {
+            const dip = Math.exp(-d2 / (2 * prad * prad * 0.24));
+            barrier *= 1 - 0.66 * dip;
+          }
+        }
+      }
+
+      hdMountainBarrier[idx] = Math.round(barrier * 255);
+    }
+  }
+
+  // Fast stamp of navigable major rivers onto 720x564 HD mask (<1ms)
+  const pxPerDegX = (hdW - 1) / (bounds.lonMax - bounds.lonMin);
+  const pxPerDegY = (hdH - 1) / (bounds.latMax - bounds.latMin);
+
+  for (const river of activeRivers) {
+    if (river.barrierStrength < 0.3) continue;
+    const isTrunk = river.id.includes('yellow') || river.id.includes('yangtze');
+    const radiusPx = isTrunk ? 1.85 : river.barrierStrength >= 0.45 ? 1.25 : 0.95;
+    const rCeil = Math.ceil(radiusPx);
+    const pts = river.points;
+    for (let s = 0; s < pts.length - 1; s++) {
+      const [x0, y0] = lonLatToGrid(pts[s][0], pts[s][1], hdW, hdH, bounds);
+      const [x1, y1] = lonLatToGrid(pts[s + 1][0], pts[s + 1][1], hdW, hdH, bounds);
+      const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const cx = x0 + (x1 - x0) * t;
+        const cy = y0 + (y1 - y0) * t;
+        const ix0 = Math.max(0, Math.floor(cx - rCeil));
+        const ix1 = Math.min(hdW - 1, Math.ceil(cx + rCeil));
+        const iy0 = Math.max(0, Math.floor(cy - rCeil));
+        const iy1 = Math.min(hdH - 1, Math.ceil(cy + rCeil));
+        for (let py = iy0; py <= iy1; py++) {
+          for (let px = ix0; px <= ix1; px++) {
+            const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+            if (d2 <= radiusPx * radiusPx) {
+              const hIdx = py * hdW + px;
+              if (hdIsLand[hIdx]) {
+                hdIsRiver[hIdx] = 1;
+                hdMountainBarrier[hIdx] = Math.round(hdMountainBarrier[hIdx] * 0.45);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Fast stamp of ancient lakes & marshes onto 720x564 HD mask
+  for (const marsh of MARSH_ZONES) {
+    if (marsh.paleoOnly && !usePaleoGeography) continue;
+    const [mcx, mcy] = lonLatToGrid(marsh.lon, marsh.lat, hdW, hdH, bounds);
+    const maxR = Math.max(marsh.rx, marsh.ry);
+    const radPxX = Math.ceil(maxR * pxPerDegX) + 1;
+    const radPxY = Math.ceil(maxR * pxPerDegY) + 1;
+    const x0 = Math.max(0, Math.floor(mcx - radPxX));
+    const x1 = Math.min(hdW - 1, Math.ceil(mcx + radPxX));
+    const y0 = Math.max(0, Math.floor(mcy - radPxY));
+    const y1 = Math.min(hdH - 1, Math.ceil(mcy + radPxY));
+    const rad = (marsh.angleDeg * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+    for (let py = y0; py <= y1; py++) {
+      const lat = bounds.latMax - (py / (hdH - 1)) * (bounds.latMax - bounds.latMin);
+      const dy = lat - marsh.lat;
+      for (let px = x0; px <= x1; px++) {
+        const lon = bounds.lonMin + (px / (hdW - 1)) * (bounds.lonMax - bounds.lonMin);
+        const dx = lon - marsh.lon;
+        const rx = dx * cosA + dy * sinA;
+        const ry = -dx * sinA + dy * cosA;
+        if ((rx * rx) / (marsh.rx * marsh.rx) + (ry * ry) / (marsh.ry * marsh.ry) <= 1.0) {
+          const hIdx = py * hdW + px;
+          if (hdIsLand[hIdx]) hdIsRiver[hIdx] = 1;
+        }
+      }
+    }
+  }
+
+  // 3. Downsample cleanly to 240x188 analysis grid for real-time Dijkstra Voronoi
+  const width = DEM_WIDTH;
+  const height = DEM_HEIGHT;
+  const total = width * height;
+
+  const elevation = new Float32Array(total);
+  const isLand = new Uint8Array(total);
+  const isRiver = new Uint8Array(total);
+  const isMountainBarrier = new Uint8Array(total);
+  const slope = new Float32Array(total);
+  const hillshade = new Uint8Array(total);
 
   for (let y = 0; y < height; y++) {
     const sy0 = Math.floor((y / height) * hdH);
@@ -793,11 +911,11 @@ export function buildDEMFromRaster(
 
       isMountainBarrier[idx] = Math.round(realBarrier * 255);
 
-      // Historical major river corridor raster (minor tributaries render visually without over-blocking plains)
+      // Historical navigable river corridor raster (includes trunk rivers & key navigable tributaries/canals)
       for (const river of activeRivers) {
-        if (river.barrierStrength < 0.45) continue;
+        if (river.barrierStrength < 0.3) continue;
         const dDeg = minDistToPolyline(lon, lat, river.points);
-        const rRad = (river.widthKm / 110) * 0.72;
+        const rRad = (river.widthKm / 110) * (river.barrierStrength >= 0.45 ? 0.72 : 0.58);
         if (dDeg <= rRad) {
           isRiver[idx] = 1;
           // Major river canyons remain valleys rather than impassable mountain peaks
@@ -840,6 +958,8 @@ export function buildDEMFromRaster(
       isLand: hdIsLand,
       hillshade: hdHillshade,
       slope: hdSlope,
+      isRiver: hdIsRiver,
+      isMountainBarrier: hdMountainBarrier,
     },
   };
 }

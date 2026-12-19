@@ -4,11 +4,21 @@ import {
   CHINA_BOUNDS,
   FACTIONS,
   GEO_REGIONS,
+  getRouteDisplayName,
   getSettlementGeoRegionId,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
 } from '../data/warringStatesData';
 import { getActiveRivers, getCoastlinePoints, lonLatToGrid } from '../engine/demGenerator';
+import {
+  costToRouteHex,
+  costToTrafficRgb,
+  evaluateLandTraversalCost,
+  getCostDifficultyLabel,
+  sampleHDTraversalCostAt,
+  WATERWAY_HEAT_RGB,
+  WATERWAY_HEX,
+} from '../engine/voronoiEngine';
 import {
   Chokepoint,
   DEMGrid,
@@ -99,33 +109,6 @@ function hypsometricColor(elev: number): [number, number, number] {
   return stops[stops.length - 1][1];
 }
 
-function costHeatmapColor(cost: number): [number, number, number] {
-  if (cost > 500) return [11, 20, 32];
-  const t = Math.max(0, Math.min(1, (cost - 1) / 11));
-  if (t < 0.35) {
-    const k = t / 0.35;
-    return [
-      Math.round(24 + k * 28),
-      Math.round(48 + k * 74),
-      Math.round(74 + k * 24),
-    ];
-  }
-  if (t < 0.7) {
-    const k = (t - 0.35) / 0.35;
-    return [
-      Math.round(52 + k * 158),
-      Math.round(122 + k * 28),
-      Math.round(98 - k * 64),
-    ];
-  }
-  const k = (t - 0.7) / 0.3;
-  return [
-    Math.round(210 + k * 24),
-    Math.round(150 - k * 88),
-    Math.round(34 + k * 16),
-  ];
-}
-
 export function lonLatToWorld(lon: number, lat: number): [number, number] {
   const x = ((lon - CHINA_BOUNDS.lonMin) / (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin)) * WORLD_W;
   const y = ((CHINA_BOUNDS.latMax - lat) / (CHINA_BOUNDS.latMax - CHINA_BOUNDS.latMin)) * WORLD_H;
@@ -166,6 +149,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [connectStartId, setConnectStartId] = useState<string | null>(null);
+  const [hoveredRouteId, setHoveredRouteId] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(true);
   const [profileLat, setProfileLat] = useState(31.0);
   const [hoverInfo, setHoverInfo] = useState<{
@@ -175,6 +159,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ownerName: string;
     regionName: string;
     cost: number;
+    isLand: boolean;
+    isRiver: boolean;
   } | null>(null);
 
   const dragStateRef = useRef<{
@@ -251,7 +237,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const useHD = Boolean(dem.hdVisual) && (renderMode === 'hybrid' || renderMode === 'dem');
+    const useHD =
+      Boolean(dem.hdVisual) && (renderMode === 'hybrid' || renderMode === 'dem' || renderMode === 'cost');
     const visW = useHD ? dem.hdVisual!.width : dem.width;
     const visH = useHD ? dem.hdVisual!.height : dem.height;
     const vW = dem.width;
@@ -277,6 +264,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const elevArr = useHD ? dem.hdVisual!.elevation : dem.elevation;
     const landArr = useHD ? dem.hdVisual!.isLand : dem.isLand;
     const shadeArr = useHD ? dem.hdVisual!.hillshade : dem.hillshade;
+    const slopeArr = useHD ? dem.hdVisual!.slope : dem.slope;
+    const riverArr = useHD ? dem.hdVisual!.isRiver : dem.isRiver;
+    const mtnArr = useHD ? dem.hdVisual!.isMountainBarrier : dem.isMountainBarrier;
     const scaleX = vW / visW;
     const scaleY = vH / visH;
 
@@ -311,11 +301,56 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }
 
         if (renderMode === 'cost') {
-          const [r, g, b] = costHeatmapColor(voronoi.costField[vIdx]);
-          const borderDim = (layers.settlements || layers.voronoiFill) && voronoi.borderMask[vIdx] ? 0.55 : 1;
-          data[p] = Math.round(r * borderDim);
-          data[p + 1] = Math.round(g * borderDim);
-          data[p + 2] = Math.round(b * borderDim);
+          if (!isLand) {
+            const depth = Math.min(1, Math.max(0, -elevArr[idx] / 120));
+            data[p] = Math.round(13 - depth * 4);
+            data[p + 1] = Math.round(25 - depth * 8);
+            data[p + 2] = Math.round(40 - depth * 10);
+            data[p + 3] = 255;
+            continue;
+          }
+
+          const shade = shadeArr[idx] / 255;
+          let r: number;
+          let g: number;
+          let b: number;
+
+          if (riverArr[idx] === 1) {
+            // Navigable rivers & lakes render as clear blue waterway arteries on the cost heatmap
+            const wShade = 0.78 + shade * 0.28;
+            r = WATERWAY_HEAT_RGB[0] * wShade;
+            g = WATERWAY_HEAT_RGB[1] * wShade;
+            b = WATERWAY_HEAT_RGB[2] * wShade;
+          } else {
+            const hdLandCost = evaluateLandTraversalCost(
+              elevArr[idx],
+              slopeArr[idx],
+              mtnArr[idx] / 255,
+              config
+            );
+            const [cr, cg, cb] = costToTrafficRgb(hdLandCost, 'raster');
+            const shadeFactor = 0.54 + shade * 0.72;
+            r = cr * shadeFactor;
+            g = cg * shadeFactor;
+            b = cb * shadeFactor;
+          }
+
+          // Subtle crisp territory borders at HD resolution so users verify borders align with red ridges
+          if (owner >= 0 && (layers.settlements || layers.voronoiFill || layers.geoRegions)) {
+            const rightVx = Math.min(vW - 1, Math.floor((x + 1) * scaleX));
+            const downVy = Math.min(vH - 1, Math.floor((y + 1) * scaleY));
+            const nR = voronoi.ownerIndex[vy * vW + rightVx];
+            const nD = voronoi.ownerIndex[downVy * vW + vx];
+            if ((nR >= 0 && nR !== owner) || (nD >= 0 && nD !== owner)) {
+              r *= 0.58;
+              g *= 0.58;
+              b *= 0.58;
+            }
+          }
+
+          data[p] = Math.max(0, Math.min(255, Math.round(r)));
+          data[p + 1] = Math.max(0, Math.min(255, Math.round(g)));
+          data[p + 2] = Math.max(0, Math.min(255, Math.round(b)));
           data[p + 3] = 255;
           continue;
         }
@@ -441,12 +476,312 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
 
     ctx.putImageData(img, 0, 0);
-  }, [dem, voronoi, settlements, era, layers, renderMode, selected]);
+  }, [dem, voronoi, settlements, era, config, layers, renderMode, selected]);
 
   const settlementsById = useMemo(
     () => Object.fromEntries(settlements.map((s) => [s.id, s])),
     [settlements]
   );
+
+  // Precompute unified per-segment difficulty-colored SVG paths + midpoint label anchors for every strategic route
+  const routeRenderData = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        fullD: string;
+        segments: { d: string; color: string }[];
+        labelX: number;
+        labelY: number;
+        labelAngle: number;
+        worldLen: number;
+      }
+    > = {};
+
+    const computeLabelAnchor = (pts: [number, number][], perpShift = 0) => {
+      if (pts.length < 2) return { labelX: 0, labelY: 0, labelAngle: 0, worldLen: 0 };
+      const cum: number[] = [0];
+      let total = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+        cum.push(total);
+      }
+      const target = total * 0.5;
+      let segIdx = 0;
+      for (let i = 0; i < cum.length - 1; i++) {
+        if (cum[i + 1] >= target) {
+          segIdx = i;
+          break;
+        }
+      }
+      const segLen = Math.max(1e-4, cum[segIdx + 1] - cum[segIdx]);
+      const t = (target - cum[segIdx]) / segLen;
+      const p0 = pts[segIdx];
+      const p1 = pts[segIdx + 1];
+      let mx = p0[0] + (p1[0] - p0[0]) * t;
+      let my = p0[1] + (p1[1] - p0[1]) * t;
+
+      // Use a slightly wider chord around midpoint for smooth tangent angle
+      const back = pts[Math.max(0, segIdx - 1)];
+      const fwd = pts[Math.min(pts.length - 1, segIdx + 2)];
+      const dx = fwd[0] - back[0];
+      const dy = fwd[1] - back[1];
+      const dLen = Math.hypot(dx, dy) || 1;
+      let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+      if (angle > 90) angle -= 180;
+      if (angle < -90) angle += 180;
+      angle = Math.max(-52, Math.min(52, angle));
+
+      if (perpShift !== 0) {
+        // Offset perpendicular to path tangent so twin land/water labels separate cleanly
+        const nx = -dy / dLen;
+        const ny = dx / dLen;
+        mx += nx * perpShift;
+        my += ny * perpShift;
+      }
+
+      return { labelX: mx, labelY: my, labelAngle: angle, worldLen: total };
+    };
+
+    const pairKeyOf = (aId: string, bId: string) => (aId < bId ? `${aId}|${bId}` : `${bId}|${aId}`);
+    const densify = (rawPts: [number, number][]) => {
+      const densePts: [number, number][] = [rawPts[0]];
+      for (let i = 0; i < rawPts.length - 1; i++) {
+        const p0 = rawPts[i];
+        const p1 = rawPts[i + 1];
+        const distDeg = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        const steps = Math.max(1, Math.ceil(distDeg / 0.12));
+        for (let k = 1; k <= steps; k++) {
+          const t = k / steps;
+          densePts.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+        }
+      }
+      return densePts;
+    };
+
+    // First pass: build all land routes and index their world coordinates by city pair
+    const landWorldByPair = new Map<string, [number, number][]>();
+
+    for (const route of routes) {
+      if (route.routeType === 'river_way') continue;
+      const a = settlementsById[route.from];
+      const b = settlementsById[route.to];
+      if (!a || !b) continue;
+
+      const rawPts: [number, number][] =
+        routePaths[route.id] && routePaths[route.id].length >= 2
+          ? routePaths[route.id]
+          : [
+              [a.lon, a.lat],
+              [b.lon, b.lat],
+            ];
+
+      const densePts = densify(rawPts);
+      const worldPts = densePts.map(([lon, lat]) => lonLatToWorld(lon, lat));
+      landWorldByPair.set(pairKeyOf(route.from, route.to), worldPts);
+
+      const fullD = worldPts
+        .map(([wx, wy], idx) => `${idx === 0 ? 'M' : 'L'}${wx.toFixed(1)},${wy.toFixed(1)}`)
+        .join(' ');
+
+      // Sample real HD DEM traversal cost at each sub-segment midpoint
+      const rawCosts: number[] = [];
+      for (let i = 0; i < densePts.length - 1; i++) {
+        const midLon = (densePts[i][0] + densePts[i + 1][0]) * 0.5;
+        const midLat = (densePts[i][1] + densePts[i + 1][1]) * 0.5;
+        const sample = sampleHDTraversalCostAt(dem, config, midLon, midLat, {
+          includeRiverCrossingPenalty: true,
+          riverPenaltyScale: 0.48,
+        });
+        rawCosts.push(sample.isLand ? sample.cost : 4.2);
+      }
+
+      // Light 3-tap smoothing for clean organic color transitions while keeping steep passes vivid red
+      const smoothCosts = rawCosts.map((c, idx) => {
+        const prev = rawCosts[Math.max(0, idx - 1)];
+        const next = rawCosts[Math.min(rawCosts.length - 1, idx + 1)];
+        const avg = prev * 0.22 + c * 0.56 + next * 0.22;
+        return Math.max(avg, c * 0.86);
+      });
+
+      const segments: { d: string; color: string }[] = [];
+      let curColor = '';
+      let curCoords: [number, number][] = [];
+
+      const flush = () => {
+        if (curCoords.length >= 2) {
+          const d = curCoords
+            .map(([wx, wy], idx) => `${idx === 0 ? 'M' : 'L'}${wx.toFixed(1)},${wy.toFixed(1)}`)
+            .join(' ');
+          segments.push({ d, color: curColor });
+        }
+      };
+
+      for (let i = 0; i < smoothCosts.length; i++) {
+        const qCost = Math.round(smoothCosts[i] / 0.35) * 0.35;
+        const color = costToRouteHex(qCost);
+        const pA = worldPts[i];
+        const pB = worldPts[i + 1];
+
+        if (color === curColor && curCoords.length > 0) {
+          curCoords.push(pB);
+        } else {
+          flush();
+          curColor = color;
+          curCoords = [pA, pB];
+        }
+      }
+      flush();
+
+      const anchor = computeLabelAnchor(worldPts, -5.2);
+      map[route.id] = { fullD, segments, ...anchor };
+    }
+
+    // Second pass: build blue waterways, adding a subtle local perpendicular offset only where a twin land route overlaps in a narrow canyon
+    for (const route of routes) {
+      if (route.routeType !== 'river_way') continue;
+      const a = settlementsById[route.from];
+      const b = settlementsById[route.to];
+      if (!a || !b) continue;
+
+      const rawPts: [number, number][] =
+        routePaths[route.id] && routePaths[route.id].length >= 2
+          ? routePaths[route.id]
+          : [
+              [a.lon, a.lat],
+              [b.lon, b.lat],
+            ];
+
+      const densePts = densify(rawPts);
+      const baseWorld = densePts.map(([lon, lat]) => lonLatToWorld(lon, lat));
+      const twinLand = landWorldByPair.get(pairKeyOf(route.from, route.to));
+
+      const finalWorld: [number, number][] = baseWorld.map(([wx, wy], i) => {
+        if (!twinLand || i === 0 || i === baseWorld.length - 1) return [wx, wy];
+        let minD = Infinity;
+        for (let j = 0; j < twinLand.length; j++) {
+          const d = Math.hypot(wx - twinLand[j][0], wy - twinLand[j][1]);
+          if (d < minD) minD = d;
+        }
+        if (minD >= 5.8) return [wx, wy];
+        const prev = baseWorld[Math.max(0, i - 1)];
+        const next = baseWorld[Math.min(baseWorld.length - 1, i + 1)];
+        const tx = next[0] - prev[0];
+        const ty = next[1] - prev[1];
+        const len = Math.hypot(tx, ty) || 1;
+        // Smooth taper near endpoints so both routes enter city centers cleanly
+        const endTaper = Math.min(1, i / 3, (baseWorld.length - 1 - i) / 3);
+        const shift = 2.6 * (1 - minD / 5.8) * endTaper;
+        return [wx + (-ty / len) * shift, wy + (tx / len) * shift];
+      });
+
+      const fullD = finalWorld
+        .map(([wx, wy], idx) => `${idx === 0 ? 'M' : 'L'}${wx.toFixed(1)},${wy.toFixed(1)}`)
+        .join(' ');
+
+      const anchor = computeLabelAnchor(finalWorld, 6.2);
+      map[route.id] = {
+        fullD,
+        segments: [{ d: fullD, color: WATERWAY_HEX }],
+        ...anchor,
+      };
+    }
+
+    return map;
+  }, [routes, routePaths, settlementsById, dem, config]);
+
+  // Collision-avoided cartographic route labels (always show selected/hovered/incident; reveal historical & geographic labels cleanly with zoom)
+  const visibleRouteLabels = useMemo(() => {
+    if (!layers.routes) return [];
+
+    const invZ = 1 / Math.sqrt(zoom);
+    const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
+
+    // Reserve settlement dot & label boxes so route names never collide with city names
+    if (layers.settlements) {
+      for (const s of settlements) {
+        const [sx, sy] = lonLatToWorld(s.lon, s.lat);
+        placed.push({
+          x0: sx - 20 * invZ,
+          y0: sy - 16 * invZ,
+          x1: sx + 20 * invZ,
+          y1: sy + 9 * invZ,
+        });
+      }
+    }
+
+    const overlaps = (box: { x0: number; y0: number; x1: number; y1: number }) =>
+      placed.some(
+        (b) => !(box.x1 < b.x0 || box.x0 > b.x1 || box.y1 < b.y0 || box.y0 > b.y1)
+      );
+
+    type Candidate = {
+      route: RouteEdge;
+      name: string;
+      x: number;
+      y: number;
+      angle: number;
+      priority: number;
+      isHighlight: boolean;
+      isIncident: boolean;
+    };
+
+    const candidates: Candidate[] = [];
+    for (const route of routes) {
+      const rData = routeRenderData[route.id];
+      if (!rData || rData.worldLen < 12) continue;
+
+      const isSelected = selected?.kind === 'route' && selected.id === route.id;
+      const isHovered = hoveredRouteId === route.id;
+      const isIncident =
+        selected?.kind === 'settlement' &&
+        (route.from === selected.id || route.to === selected.id);
+      const isHistorical = route.nameSource === 'historical';
+
+      // At overview zoom, show highlighted, incident, and landmark historical routes; as user zooms in, reveal all geographic routes
+      if (!isSelected && !isHovered && !isIncident && !isHistorical && zoom < 1.32) continue;
+      if (!isSelected && !isHovered && !isIncident && rData.worldLen * zoom < 34) continue;
+
+      let priority = 0;
+      if (isSelected) priority = 1000;
+      else if (isHovered) priority = 900;
+      else if (isIncident) priority = 500 + (isHistorical ? 40 : 0);
+      else if (isHistorical) priority = 200 + Math.min(80, rData.worldLen * 0.4);
+      else priority = 50 + Math.min(50, rData.worldLen * 0.3);
+
+      candidates.push({
+        route,
+        name: getRouteDisplayName(route, settlementsById),
+        x: rData.labelX,
+        y: rData.labelY,
+        angle: rData.labelAngle,
+        priority,
+        isHighlight: isSelected || isHovered,
+        isIncident,
+      });
+    }
+
+    candidates.sort((a, b) => b.priority - a.priority);
+
+    const accepted: Candidate[] = [];
+    for (const c of candidates) {
+      const fontSize = (c.isHighlight ? 9.5 : c.isIncident ? 8.3 : 7.6) * invZ;
+      const halfW = (c.name.length * fontSize * 0.56) + 3 * invZ;
+      const halfH = fontSize * 0.65 + 2 * invZ;
+      const box = {
+        x0: c.x - halfW,
+        y0: c.y - halfH,
+        x1: c.x + halfW,
+        y1: c.y + halfH,
+      };
+
+      if (c.isHighlight || !overlaps(box)) {
+        placed.push(box);
+        accepted.push(c);
+      }
+    }
+
+    return accepted;
+  }, [layers.routes, layers.settlements, routes, routeRenderData, settlements, settlementsById, selected, hoveredRouteId, zoom]);
 
   const activeRivers = useMemo(
     () => getActiveRivers(config.usePaleoGeography),
@@ -775,13 +1110,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         ? GEO_REGIONS[getSettlementGeoRegionId(ownerSettlement)].name
         : '未分区';
 
+      const hdSample = sampleHDTraversalCostAt(dem, config, lon, lat, {
+        includeRiverCrossingPenalty: false,
+      });
+
       setHoverInfo({
         lon,
         lat,
         elev: exactLand ? exactElev : -1,
         ownerName: exactLand ? (ownerSettlement ? ownerSettlement.name : '无归属') : '海域',
         regionName,
-        cost: Number(voronoi.costField[idx].toFixed(1)),
+        cost: Number((hdSample.isLand ? hdSample.cost : 9999).toFixed(1)),
+        isLand: exactLand,
+        isRiver: hdSample.isRiver,
       });
     } else {
       setHoverInfo(null);
@@ -1144,48 +1485,53 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Terrain-Following Strategic Routes (A* Least-Cost Paths on Real SRTM DEM) */}
+          {/* Terrain-Following Strategic Routes with Unified Traffic-Heatmap Difficulty Coloring + Blue Waterways */}
           {layers.routes &&
-            routes.map((route) => {
-              const a = settlementsById[route.from];
-              const b = settlementsById[route.to];
-              if (!a || !b) return null;
-
-              const geoPts = routePaths[route.id];
-              let d = '';
-              if (geoPts && geoPts.length >= 2) {
-                d = geoPts
-                  .map(([lon, lat], idx) => {
-                    const [wx, wy] = lonLatToWorld(lon, lat);
-                    return `${idx === 0 ? 'M' : 'L'}${wx.toFixed(1)},${wy.toFixed(1)}`;
-                  })
-                  .join(' ');
-              } else {
-                const [x1, y1] = lonLatToWorld(a.lon, a.lat);
-                const [x2, y2] = lonLatToWorld(b.lon, b.lat);
-                d = `M${x1},${y1} L${x2},${y2}`;
-              }
+            [...routes]
+              .sort((a, b) => {
+                // Draw waterways first, land roads second, and selected route on top for clean parallel readability
+                const aSel = selected?.kind === 'route' && selected.id === a.id ? 2 : 0;
+                const bSel = selected?.kind === 'route' && selected.id === b.id ? 2 : 0;
+                if (aSel !== bSel) return aSel - bSel;
+                const aRank = a.routeType === 'river_way' ? 0 : 1;
+                const bRank = b.routeType === 'river_way' ? 0 : 1;
+                return aRank - bRank;
+              })
+              .map((route) => {
+              const rData = routeRenderData[route.id];
+              if (!rData) return null;
 
               const isSelectedRoute = selected?.kind === 'route' && selected.id === route.id;
               const isConnectedToSelected =
                 selected?.kind === 'settlement' &&
                 (route.from === selected.id || route.to === selected.id);
+              const hasSettlementSelected = selected?.kind === 'settlement';
 
-              const strokeColor =
-                isSelectedRoute || isConnectedToSelected
-                  ? '#F2B84B'
-                  : route.routeType === 'river_way'
-                    ? '#60A5FA'
-                    : route.routeType === 'mountain_trail'
-                      ? '#D99B26'
-                      : '#CBD5E1';
+              const baseWidth =
+                route.routeType === 'river_way'
+                  ? 2.1
+                  : route.routeType === 'mountain_trail'
+                    ? 1.65
+                    : 2.05;
+              const coreWidth =
+                (isSelectedRoute ? baseWidth + 1.15 : isConnectedToSelected ? baseWidth + 0.55 : baseWidth) /
+                Math.sqrt(zoom);
+              const casingWidth = coreWidth + 1.55 / Math.sqrt(zoom);
+
+              const opacity = isSelectedRoute
+                ? 1
+                : isConnectedToSelected
+                  ? 0.98
+                  : hasSettlementSelected
+                    ? 0.52
+                    : renderMode === 'cost'
+                      ? 0.95
+                      : 0.88;
 
               const strokeDash =
                 route.routeType === 'mountain_trail'
-                  ? '4 3'
-                  : route.routeType === 'river_way'
-                    ? '2 3'
-                    : undefined;
+                  ? `${4.5 / Math.sqrt(zoom)} ${3.2 / Math.sqrt(zoom)}`
+                  : undefined;
 
               return (
                 <g
@@ -1194,25 +1540,99 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     e.stopPropagation();
                     onSelect({ kind: 'route', id: route.id });
                   }}
+                  onPointerEnter={() => setHoveredRouteId(route.id)}
+                  onPointerLeave={() =>
+                    setHoveredRouteId((cur) => (cur === route.id ? null : cur))
+                  }
                   className="cursor-pointer"
+                  opacity={hoveredRouteId === route.id ? 1 : opacity}
                 >
                   {/* Wide invisible hit target */}
-                  <path d={d} fill="none" stroke="transparent" strokeWidth={10 / Math.sqrt(zoom)} />
                   <path
-                    d={d}
+                    d={rData.fullD}
                     fill="none"
-                    stroke={strokeColor}
-                    strokeOpacity={isSelectedRoute ? 1 : isConnectedToSelected ? 0.94 : 0.54}
-                    strokeWidth={
-                      (isSelectedRoute ? 2.6 : isConnectedToSelected ? 2.0 : 1.25) / Math.sqrt(zoom)
-                    }
+                    stroke="transparent"
+                    strokeWidth={11 / Math.sqrt(zoom)}
+                  />
+                  {/* Luminous selection/hover halo behind casing so selection never obscures the heat gradient */}
+                  {(isSelectedRoute || hoveredRouteId === route.id) && (
+                    <path
+                      d={rData.fullD}
+                      fill="none"
+                      stroke={isSelectedRoute ? '#FEF08A' : '#E2E8F0'}
+                      strokeOpacity={isSelectedRoute ? 0.78 : 0.45}
+                      strokeWidth={casingWidth + (isSelectedRoute ? 2.6 : 1.8) / Math.sqrt(zoom)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {/* Dark cartographic casing keeps green/yellow/red roads & blue waterways razor-sharp over any basemap */}
+                  <path
+                    d={rData.fullD}
+                    fill="none"
+                    stroke="#070C12"
+                    strokeOpacity={0.86}
+                    strokeWidth={casingWidth}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray={strokeDash}
                   />
+                  {/* Per-segment heat-colored road strokes (Green=畅通 -> Yellow=缓阻 -> Red=险峻; Blue=水运) */}
+                  {rData.segments.map((seg, idx) => (
+                    <path
+                      key={idx}
+                      d={seg.d}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth={coreWidth}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={strokeDash}
+                    />
+                  ))}
                 </g>
               );
             })}
+
+          {/* Collision-Free Angled Cartographic Labels for Named Land Roads & Waterways */}
+          {layers.routes && visibleRouteLabels.length > 0 && (
+            <g className="pointer-events-none">
+              {visibleRouteLabels.map((lbl) => {
+                const isWater = lbl.route.routeType === 'river_way';
+                const invZ = 1 / Math.sqrt(zoom);
+                const fontSize = (lbl.isHighlight ? 9.4 : lbl.isIncident ? 8.2 : 7.5) * invZ;
+                const fill = lbl.isHighlight
+                  ? '#FEF08A'
+                  : isWater
+                    ? '#93D5FA'
+                    : lbl.isIncident
+                      ? '#F8FAFC'
+                      : '#E2E8F0';
+                return (
+                  <text
+                    key={`rlbl_${lbl.route.id}`}
+                    x={lbl.x}
+                    y={lbl.y}
+                    transform={`rotate(${lbl.angle.toFixed(1)} ${lbl.x.toFixed(1)} ${lbl.y.toFixed(1)})`}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={fill}
+                    fillOpacity={lbl.isHighlight ? 1 : lbl.isIncident ? 0.94 : 0.84}
+                    fontSize={fontSize}
+                    fontWeight={lbl.isHighlight ? 600 : 500}
+                    fontStyle={isWater ? 'italic' : 'normal'}
+                    style={{
+                      paintOrder: 'stroke',
+                      stroke: '#080D14',
+                      strokeWidth: (lbl.isHighlight ? 3.2 : 2.5) * invZ,
+                      strokeLinejoin: 'round',
+                    }}
+                  >
+                    {lbl.name}
+                  </text>
+                );
+              })}
+            </g>
+          )}
 
           {/* Chokepoints (关隘 / 津渡) */}
           {layers.chokepoints &&
@@ -1459,35 +1879,88 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </svg>
       </div>
 
-      {/* Top-Left Hypsometric Elevation Legend & Real DEM Source Attribution */}
-      {(renderMode === 'hybrid' || renderMode === 'dem') && layers.dem && (
+      {/* Top-Left Standardized Legend: Elevation Staircase OR HD Cost Heatmap + Route Difficulty Scale */}
+      {renderMode === 'cost' ? (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-3 px-3 py-2 bg-[#0D141C]/90 border border-[#243040] rounded-md pointer-events-auto"
+          className="absolute top-3 left-3 px-3 py-2.5 bg-[#0D141C]/92 border border-[#243040] rounded-md pointer-events-auto w-[238px]"
         >
-          <div className="flex items-center justify-between gap-4 text-[10px] text-[#94A3B8] mb-1">
-            <span>海拔阶梯（西高东低）</span>
-            <span className="font-mono text-[#CBD5E1]">米 (m)</span>
+          <div className="flex items-center justify-between gap-3 text-[10px] text-[#CBD5E1] font-medium mb-1.5">
+            <span>通行代价热图 · 道路同色标尺</span>
+            <span className="font-mono text-[#7D8FA6]">720×564 HD</span>
           </div>
           <div
-            className="w-48 h-2 rounded-sm"
+            className="w-full h-2.5 rounded-sm"
             style={{
               background:
-                'linear-gradient(90deg, rgb(34,76,62) 0%, rgb(62,102,70) 18%, rgb(118,114,72) 38%, rgb(158,118,68) 60%, rgb(168,98,64) 78%, rgb(225,220,215) 100%)',
+                'linear-gradient(90deg, #22C55E 0%, #84CC16 24%, #FACC15 50%, #F97316 74%, #EF4444 100%)',
             }}
           />
-          <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#7D8FA6] mt-1">
-            <span>0</span>
-            <span>500</span>
-            <span>1500</span>
-            <span>3000+</span>
+          <div className="flex justify-between text-[10px] text-[#94A3B8] mt-1">
+            <span className="text-[#4ADE80]">畅通 1×</span>
+            <span className="text-[#FACC15]">丘陵 2.7×</span>
+            <span className="text-[#F87171]">险峻 5.5×+</span>
           </div>
-          {dem.sourceLabel && (
-            <div className="mt-1.5 pt-1.5 border-t border-[#1E293B] text-[10px] text-[#94A3B8] max-w-[215px] truncate">
-              {dem.sourceLabel}
+          <div className="mt-2 pt-2 border-t border-[#1E293B] flex flex-col gap-1 text-[10px] text-[#94A3B8]">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-4 h-[2.5px] rounded bg-[#38BDF8]" />
+                <span className="text-[#7DD3FC]">水路 / 通航大河</span>
+              </span>
+              <span className="font-mono text-[#7D8FA6]">顺流高速</span>
             </div>
-          )}
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-4 h-[2.5px] rounded bg-gradient-to-r from-[#22C55E] via-[#FACC15] to-[#EF4444]" />
+                <span>实线官道 · 虚线山道</span>
+              </span>
+              <span className="font-mono text-[#7D8FA6]">逐段采样</span>
+            </div>
+          </div>
         </div>
+      ) : (
+        (renderMode === 'hybrid' || renderMode === 'dem') &&
+        layers.dem && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute top-3 left-3 px-3 py-2 bg-[#0D141C]/90 border border-[#243040] rounded-md pointer-events-auto"
+          >
+            <div className="flex items-center justify-between gap-4 text-[10px] text-[#94A3B8] mb-1">
+              <span>海拔阶梯（西高东低）</span>
+              <span className="font-mono text-[#CBD5E1]">米 (m)</span>
+            </div>
+            <div
+              className="w-48 h-2 rounded-sm"
+              style={{
+                background:
+                  'linear-gradient(90deg, rgb(34,76,62) 0%, rgb(62,102,70) 18%, rgb(118,114,72) 38%, rgb(158,118,68) 60%, rgb(168,98,64) 78%, rgb(225,220,215) 100%)',
+              }}
+            />
+            <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#7D8FA6] mt-1">
+              <span>0</span>
+              <span>500</span>
+              <span>1500</span>
+              <span>3000+</span>
+            </div>
+            {layers.routes && (
+              <div className="mt-2 pt-1.5 border-t border-[#1E293B] flex items-center justify-between gap-2 text-[10px] text-[#94A3B8]">
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-7 h-[2.5px] rounded bg-gradient-to-r from-[#22C55E] via-[#FACC15] to-[#EF4444]" />
+                  <span>路况 畅→险</span>
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="inline-block w-3.5 h-[2.5px] rounded bg-[#38BDF8]" />
+                  <span className="text-[#7DD3FC]">水路</span>
+                </span>
+              </div>
+            )}
+            {dem.sourceLabel && (
+              <div className="mt-1.5 pt-1.5 border-t border-[#1E293B] text-[10px] text-[#94A3B8] max-w-[215px] truncate">
+                {dem.sourceLabel}
+              </div>
+            )}
+          </div>
+        )
       )}
 
       {/* Top-Right Interactive West-to-East Elevation Cross-Section Widget */}
@@ -1635,23 +2108,33 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       {/* Bottom-left Cartographic Cursor Telemetry */}
       <div className="absolute bottom-3 left-3 flex items-center gap-3 px-3 py-1.5 bg-[#0D141C]/90 border border-[#243040] rounded-md text-xs text-[#94A3B8] font-mono tabular-nums pointer-events-none">
         {hoverInfo ? (
-          <>
-            <span>
-              {hoverInfo.lon.toFixed(2)}°E, {hoverInfo.lat.toFixed(2)}°N
-            </span>
-            <span className="text-[#334155]">·</span>
-            <span>高程 {hoverInfo.elev < 0 ? '海面' : `${hoverInfo.elev}m`}</span>
-            <span className="text-[#334155]">·</span>
-            <span>通行代价 {hoverInfo.cost > 500 ? '不可行' : `${hoverInfo.cost}×`}</span>
-            <span className="text-[#334155]">·</span>
-            <span className="text-[#E2E8F0] font-sans">
-              {layers.geoRegions
-                ? `地理区块：${hoverInfo.regionName}（${hoverInfo.ownerName}）`
-                : `归属：${hoverInfo.ownerName}`}
-            </span>
-          </>
+          (() => {
+            const diff = getCostDifficultyLabel(hoverInfo.cost, hoverInfo.isLand, hoverInfo.isRiver);
+            return (
+              <>
+                <span>
+                  {hoverInfo.lon.toFixed(2)}°E, {hoverInfo.lat.toFixed(2)}°N
+                </span>
+                <span className="text-[#334155]">·</span>
+                <span>高程 {hoverInfo.elev < 0 ? '海面' : `${hoverInfo.elev}m`}</span>
+                <span className="text-[#334155]">·</span>
+                <span className="flex items-center gap-1.5">
+                  <span>
+                    阻力 {!hoverInfo.isLand ? '海面' : hoverInfo.isRiver ? '水运' : `${hoverInfo.cost}×`}
+                  </span>
+                  <span className={`font-sans font-medium ${diff.colorClass}`}>{diff.label}</span>
+                </span>
+                <span className="text-[#334155]">·</span>
+                <span className="text-[#E2E8F0] font-sans">
+                  {layers.geoRegions
+                    ? `地理区块：${hoverInfo.regionName}（${hoverInfo.ownerName}）`
+                    : `归属：${hoverInfo.ownerName}`}
+                </span>
+              </>
+            );
+          })()
         ) : (
-          <span className="font-sans">移动鼠标探查 DEM 高程、通行代价与 Voronoi 归属 · 拖拽城池可实时校准</span>
+          <span className="font-sans">移动鼠标探查 DEM 高程、通行阻力与地理归属 · 拖拽城池可实时校准</span>
         )}
       </div>
 
