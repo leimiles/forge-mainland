@@ -176,7 +176,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     {
       key: 'raster_regions',
       title: '地理区块与高清栅格包',
-      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 高程图与 12 大地理区块清单`,
+      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 海拔图与 12 大地理区块清单`,
       filename: 'manifest.json + 3×PNG',
     },
     {
@@ -360,7 +360,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
                 url: rasterPreviews.costRaw,
               },
               {
-                title: '当前 DEM 高程图',
+                title: '当前 DEM 海拔图',
                 meta: `${hdWidth}×${hdHeight} · 线性 0–4500m 卫星/自定义高度`,
                 filename: `dem_heightmap_${hdWidth}x${hdHeight}.png`,
                 url: rasterPreviews.demHeight,

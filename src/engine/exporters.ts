@@ -670,7 +670,7 @@ export function buildGeoRegionRasterManifest(
         filename: `dem_heightmap_${hdW}x${hdH}.png`,
         width: hdW,
         height: hdH,
-        description: '当前校准使用的 DEM 卫星/自定义高程灰度图，可直接导入引擎 Terrain / Landscape。',
+        description: '当前校准使用的 DEM 卫星/自定义海拔灰度图，可直接导入引擎 Terrain / Landscape。',
         encoding: {
           ocean_value: 0,
           land_range_px: [1, 255],

@@ -10,10 +10,10 @@ export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ on
     {
       num: '01',
       title: '真实 DEM 与古地理覆写',
-      input: 'SRTM 90m / GEBCO 高程 + 谭其骧《中国历史地图集》矢量',
+      input: 'SRTM 90m / GEBCO 海拔 + 谭其骧《中国历史地图集》矢量',
       output: 'historical_dem.tif + paleo_rivers.geojson',
       detail:
-        '现代高程图不能直接使用：需先覆写春秋战国古黄河故道（北流经巨鹿泽入渤海）、云梦泽、大野泽与古海岸线，并对关中、中原、巴蜀做适度策略性空间拉伸。',
+        '现代海拔图不能直接使用：需先覆写春秋战国古黄河故道（北流经巨鹿泽入渤海）、云梦泽、大野泽与古海岸线，并对关中、中原、巴蜀做适度策略性空间拉伸。',
     },
     {
       num: '02',

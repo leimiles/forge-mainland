@@ -393,9 +393,9 @@ export default function App() {
       const raster = await decodeUploadedDEMImage(file);
       setRawDemRaster(raster);
       setIsCustomDem(true);
-      showToast(`已载入自定义高程底图「${file.name}」`);
+      showToast(`已载入自定义海拔底图「${file.name}」`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '高程图解析失败，请确认 PNG 格式有效');
+      showToast(err instanceof Error ? err.message : '海拔图解析失败，请确认 PNG 格式有效');
     }
   };
 
@@ -793,7 +793,7 @@ export default function App() {
                 {(
                   [
                     ['hybrid', '彩色地貌'],
-                    ['dem', '纯高程地貌'],
+                    ['dem', '纯海拔地貌'],
                     ['cost', '通行热图'],
                     ['province_id', '省份 ID 图'],
                   ] as [MapRenderMode, string][]
@@ -926,7 +926,7 @@ export default function App() {
                 ).map(([key, label, enabled]) => (
                   <label
                     key={key}
-                    title={!enabled ? '仅在「彩色地貌 / 纯高程地貌」底图模式下生效' : undefined}
+                    title={!enabled ? '仅在「彩色地貌 / 纯海拔地貌」底图模式下生效' : undefined}
                     className={`flex items-center gap-1.5 select-none ${
                       enabled ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
                     }`}

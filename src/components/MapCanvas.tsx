@@ -6,6 +6,7 @@ import {
   GEO_REGIONS,
   getRouteDisplayName,
   getSettlementGeoRegionId,
+  inferGeoRegionFromLonLat,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
 } from '../data/warringStatesData';
@@ -150,7 +151,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [connectStartId, setConnectStartId] = useState<string | null>(null);
   const [hoveredRouteId, setHoveredRouteId] = useState<string | null>(null);
-  const [showProfile, setShowProfile] = useState(true);
+  const [showProfile, setShowProfile] = useState(false);
   const [profileLat, setProfileLat] = useState(31.0);
   const [hoverInfo, setHoverInfo] = useState<{
     lon: number;
@@ -1108,7 +1109,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         ? '海域'
         : ownerSettlement
         ? GEO_REGIONS[getSettlementGeoRegionId(ownerSettlement)].name
-        : '未分区';
+        : GEO_REGIONS[inferGeoRegionFromLonLat(lon, lat)].name;
 
       const hdSample = sampleHDTraversalCostAt(dem, config, lon, lat, {
         includeRiverCrossingPenalty: false,
@@ -2128,7 +2129,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   {hoverInfo.lon.toFixed(2)}°E, {hoverInfo.lat.toFixed(2)}°N
                 </span>
                 <span className="text-[#334155]">·</span>
-                <span>高程 {hoverInfo.elev < 0 ? '海面' : `${hoverInfo.elev}m`}</span>
+                <span>海拔 {hoverInfo.elev < 0 ? '海面' : `${hoverInfo.elev}m`}</span>
                 <span className="text-[#334155]">·</span>
                 <span className="flex items-center gap-1.5">
                   <span>
@@ -2137,16 +2138,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   <span className={`font-sans font-medium ${diff.colorClass}`}>{diff.label}</span>
                 </span>
                 <span className="text-[#334155]">·</span>
-                <span className="text-[#E2E8F0] font-sans">
-                  {layers.geoRegions
-                    ? `地理区块：${hoverInfo.regionName}（${hoverInfo.ownerName}）`
-                    : `归属：${hoverInfo.ownerName}`}
-                </span>
+                <span className="text-[#E2E8F0] font-sans">归属：{hoverInfo.ownerName}</span>
+                <span className="text-[#334155]">·</span>
+                <span className="text-[#CBD5E1] font-sans">地理：{hoverInfo.regionName}</span>
               </>
             );
           })()
         ) : (
-          <span className="font-sans">移动鼠标探查 DEM 高程、通行阻力与地理归属 · 拖拽城池可实时校准</span>
+          <span className="font-sans">移动鼠标探查 DEM 海拔、通行阻力与地理归属 · 拖拽城池可实时校准</span>
         )}
       </div>
 

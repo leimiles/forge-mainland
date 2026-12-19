@@ -485,10 +485,10 @@ export async function loadRealChinaSRTM(): Promise<RawElevationRaster> {
         width: canvas.width,
         height: canvas.height,
         elevation,
-        sourceLabel: 'NASA SRTM + GMTED2010 真实卫星高程 (720×564)',
+        sourceLabel: 'NASA SRTM + GMTED2010 真实卫星海拔 (720×564)',
       });
     };
-    img.onerror = () => reject(new Error('无法加载真实 SRTM 高程底图'));
+    img.onerror = () => reject(new Error('无法加载真实 SRTM 海拔底图'));
     img.src = '/data/china_srtm_dem.png';
   });
 }
