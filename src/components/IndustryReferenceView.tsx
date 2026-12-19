@@ -1,8 +1,10 @@
 import React from 'react';
 import { ArrowRight } from 'lucide-react';
 
+import { MapRenderMode } from '../types/mapTypes';
+
 interface IndustryReferenceViewProps {
-  onTryMode: (mode: 'hybrid' | 'cost' | 'province_id', geoRegions?: boolean) => void;
+  onTryMode: (mode: MapRenderMode) => void;
 }
 
 export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ onTryMode }) => {
@@ -49,7 +51,7 @@ export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ on
       whyItWorks:
         '全地图用一张无抗锯齿 PNG/BMP 给数千个省份分配唯一 RGB 颜色，引擎启动时扫描像素边界自动生成邻接图，再用 adjacencies.csv 补充海峡、山隘与不可通行边。策划用 Photoshop 或 QGIS 即可直接改疆界。',
       actionLabel: '在工作台预览 P 社 Province ID 视图',
-      onAction: () => onTryMode('province_id', false),
+      onAction: () => onTryMode('province_id'),
     },
     {
       studio: 'Creative Assembly（全面战争：三国）',
@@ -58,7 +60,7 @@ export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ on
       whyItWorks:
         '大地图上军队可自由移动，但底层严格受通行代价热图（坡度、森林、河流浅滩、山谷走廊）约束，从而让玩家在大地图上自然形成“依托函谷关、虎牢关伏击与卡位”的真实战略纵深。',
       actionLabel: '在工作台预览全战通行代价热图',
-      onAction: () => onTryMode('cost', false),
+      onAction: () => onTryMode('cost'),
     },
     {
       studio: 'P社区域视图 / 率土之滨 · 全面战争州郡大区',
@@ -66,8 +68,8 @@ export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ on
       files: ['region.txt', 'area.txt', 'macro_regions.geojson', 'climate_supply.json'],
       whyItWorks:
         '大战略游戏普遍在“城池/省份”之上抽象一层按山川盆地划分的地理区块（如关中盆地、江汉平原、巴蜀盆地、三晋高原、齐鲁海岱等）。既帮助玩家一眼看懂战略大局，也直接承载大区占领加成、气候粮产与 AI 战略重心。',
-      actionLabel: '在工作台预览「地理区块」图层',
-      onAction: () => onTryMode('hybrid', true),
+      actionLabel: '在工作台预览「地理大区」视图',
+      onAction: () => onTryMode('geo_regions'),
     },
   ];
 

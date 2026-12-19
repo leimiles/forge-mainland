@@ -44,7 +44,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v6';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v8';
 
 interface SavedDraft {
   settlements: Settlement[];
@@ -63,16 +63,12 @@ const DEFAULT_VORONOI_CONFIG: VoronoiConfig = {
 };
 
 const DEFAULT_LAYERS: LayerVisibility = {
-  dem: true,
-  contours: false,
-  rivers: true,
-  mountains: false,
-  voronoiFill: true,
-  voronoiBorders: true,
   settlements: true,
   chokepoints: true,
   routes: true,
-  geoRegions: false,
+  rivers: true,
+  mountains: false,
+  contours: false,
 };
 
 function loadInitialState(): SavedDraft {
@@ -127,7 +123,17 @@ export default function App() {
   const [era, setEra] = useState<EraId>(initial.era);
   const [config, setConfig] = useState<VoronoiConfig>(initial.config);
   const [layers, setLayers] = useState<LayerVisibility>(DEFAULT_LAYERS);
-  const [renderMode, setRenderMode] = useState<MapRenderMode>('hybrid');
+  const [renderMode, setRenderMode] = useState<MapRenderMode>('political');
+
+  const handleSelectRenderMode = (nextMode: MapRenderMode) => {
+    setRenderMode(nextMode);
+    setSelected((prev) => {
+      if (!prev) return null;
+      if (prev.kind === 'faction' && nextMode !== 'political') return null;
+      if (prev.kind === 'geoRegion' && nextMode !== 'geo_regions') return null;
+      return prev;
+    });
+  };
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [selected, setSelected] = useState<SelectedEntity>(null);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
@@ -217,7 +223,7 @@ export default function App() {
       tier: 'town',
       voronoiWeight: 1.0,
       factionByEra: {
-        fenghuo_zhuhou: 'zhou',
+        pingwang_dongqian: 'zhou',
         sanjia_fenjin: 'zhou',
         zhanguo_qixiong: 'qin',
       },
@@ -406,7 +412,7 @@ export default function App() {
     setEra('sanjia_fenjin');
     setConfig(DEFAULT_VORONOI_CONFIG);
     setLayers(DEFAULT_LAYERS);
-    setRenderMode('hybrid');
+    setRenderMode('political');
     setSelected(null);
     localStorage.removeItem(STORAGE_KEY);
     if (isCustomDem) {
@@ -452,13 +458,19 @@ export default function App() {
             tier: f.properties.tier || 'town',
             voronoiWeight: Number(f.properties.voronoi_weight || 1.0),
             factionByEra:
-              f.properties.faction_history && 'fenghuo_zhuhou' in f.properties.faction_history
+              f.properties.faction_history && 'pingwang_dongqian' in f.properties.faction_history
                 ? f.properties.faction_history
-                : {
-                    fenghuo_zhuhou: activeF,
-                    sanjia_fenjin: activeF,
-                    zhanguo_qixiong: activeF,
-                  },
+                : f.properties.faction_history && 'fenghuo_zhuhou' in f.properties.faction_history
+                  ? {
+                      pingwang_dongqian: f.properties.faction_history.fenghuo_zhuhou,
+                      sanjia_fenjin: f.properties.faction_history.sanjia_fenjin ?? activeF,
+                      zhanguo_qixiong: f.properties.faction_history.zhanguo_qixiong ?? activeF,
+                    }
+                  : {
+                      pingwang_dongqian: activeF,
+                      sanjia_fenjin: activeF,
+                      zhanguo_qixiong: activeF,
+                    },
             provinceRgb: Array.isArray(f.properties.province_rgb)
               ? f.properties.province_rgb
               : randomDistinctRgb(nextSettlements.length + 10),
@@ -786,23 +798,26 @@ export default function App() {
               </label>
             </div>
 
-            {/* Base Map Mode (Mutually Exclusive Pixel Base) */}
+            {/* Map View Modes (Paradox-Style Mutually Exclusive着色视角) */}
             <div className="border-t border-[#202B3A] pt-4">
-              <div className="text-xs font-medium text-[#94A3B8] mb-2">底图模式</div>
+              <div className="text-xs font-medium text-[#94A3B8] mb-2">地图视图</div>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    ['hybrid', '彩色地貌'],
-                    ['dem', '纯海拔地貌'],
-                    ['cost', '通行热图'],
-                    ['province_id', '省份 ID 图'],
-                  ] as [MapRenderMode, string][]
-                ).map(([m, label]) => (
+                    ['political', '政治势力', false],
+                    ['geo_regions', '地理大区', false],
+                    ['terrain', '纯海拔地貌', false],
+                    ['cost', '通行热图', false],
+                    ['province_id', '省份 ID 图（引擎栅格）', true],
+                  ] as [MapRenderMode, string, boolean][]
+                ).map(([m, label, fullSpan]) => (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => setRenderMode(m)}
+                    onClick={() => handleSelectRenderMode(m)}
                     className={`px-2 py-1.5 text-[11px] rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                      fullSpan ? 'col-span-2' : ''
+                    } ${
                       renderMode === m
                         ? 'bg-[#1B2838] border-[#D99B26]/80 text-[#F5D38E] font-medium'
                         : 'bg-[#0C131B] border-[#1F2A38] text-[#8B9BB0] hover:text-[#E6EDF3]'
@@ -814,30 +829,26 @@ export default function App() {
               </div>
             </div>
 
-            {/* Overlay Layers (Drawn Above Base Map) */}
+            {/* Pure Orthogonal Overlay Layers (Always Enabled Across All Map Modes) */}
             <div className="border-t border-[#202B3A] pt-4">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-[#94A3B8]">叠加图层</span>
+                <span className="text-xs font-medium text-[#94A3B8]">叠加要素</span>
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
                     onClick={() =>
                       setLayers({
-                        dem: true,
-                        contours: false,
-                        rivers: false,
-                        mountains: false,
-                        voronoiFill: false,
-                        voronoiBorders: false,
                         settlements: false,
                         chokepoints: false,
                         routes: false,
-                        geoRegions: false,
+                        rivers: false,
+                        mountains: false,
+                        contours: false,
                       })
                     }
                     className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
                   >
-                    仅看底图
+                    仅看视图
                   </button>
                   <span className="text-[#334155]">·</span>
                   <button
@@ -850,90 +861,22 @@ export default function App() {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-y-2 gap-x-2 text-xs text-[#CBD5E1]">
-                <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={layers.settlements}
-                    onChange={(e) =>
-                      setLayers((l) => ({
-                        ...l,
-                        settlements: e.target.checked,
-                        voronoiBorders: e.target.checked,
-                      }))
-                    }
-                    className="w-3.5 h-3.5 accent-[#D99B26]"
-                  />
-                  <span className="text-[11px] truncate">城池与辖区</span>
-                </label>
-                <label
-                  title={
-                    renderMode !== 'hybrid' ? '仅在「彩色地貌」底图模式下叠加填色' : undefined
-                  }
-                  className={`flex items-center gap-1.5 select-none ${
-                    renderMode === 'hybrid'
-                      ? 'cursor-pointer'
-                      : 'opacity-40 cursor-not-allowed'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={renderMode !== 'hybrid'}
-                    checked={layers.voronoiFill}
-                    onChange={(e) =>
-                      setLayers((l) => ({
-                        ...l,
-                        voronoiFill: e.target.checked,
-                        geoRegions: e.target.checked ? false : l.geoRegions,
-                      }))
-                    }
-                    className="w-3.5 h-3.5 accent-[#D99B26]"
-                  />
-                  <span className="text-[11px] truncate">势力填色</span>
-                </label>
-                <label
-                  title={
-                    renderMode !== 'hybrid' ? '仅在「彩色地貌」底图模式下叠加填色' : undefined
-                  }
-                  className={`flex items-center gap-1.5 select-none ${
-                    renderMode === 'hybrid'
-                      ? 'cursor-pointer'
-                      : 'opacity-40 cursor-not-allowed'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={renderMode !== 'hybrid'}
-                    checked={layers.geoRegions}
-                    onChange={(e) =>
-                      setLayers((l) => ({
-                        ...l,
-                        geoRegions: e.target.checked,
-                        voronoiFill: e.target.checked ? false : l.voronoiFill,
-                      }))
-                    }
-                    className="w-3.5 h-3.5 accent-[#D99B26]"
-                  />
-                  <span className="text-[11px] truncate">地理区块</span>
-                </label>
                 {(
                   [
-                    ['chokepoints', '关隘津渡', true],
-                    ['routes', '水陆通道', true],
-                    ['rivers', '水系湖泽', true],
-                    ['mountains', '山脉标注', true],
-                    ['contours', '400m 等高线', renderMode === 'hybrid' || renderMode === 'dem'],
-                  ] as [keyof LayerVisibility, string, boolean][]
-                ).map(([key, label, enabled]) => (
+                    ['settlements', '城池与辖区'],
+                    ['chokepoints', '关隘津渡'],
+                    ['routes', '水陆通道'],
+                    ['rivers', '水系湖泽'],
+                    ['mountains', '山脉标注'],
+                    ['contours', '400m 等高线'],
+                  ] as [keyof LayerVisibility, string][]
+                ).map(([key, label]) => (
                   <label
                     key={key}
-                    title={!enabled ? '仅在「彩色地貌 / 纯海拔地貌」底图模式下生效' : undefined}
-                    className={`flex items-center gap-1.5 select-none ${
-                      enabled ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
-                    }`}
+                    className="flex items-center gap-1.5 cursor-pointer select-none"
                   >
                     <input
                       type="checkbox"
-                      disabled={!enabled}
                       checked={layers[key]}
                       onChange={(e) => setLayers((l) => ({ ...l, [key]: e.target.checked }))}
                       className="w-3.5 h-3.5 accent-[#D99B26]"
@@ -942,11 +885,6 @@ export default function App() {
                   </label>
                 ))}
               </div>
-              {renderMode !== 'hybrid' && (
-                <p className="mt-2 text-[11px] text-[#7D8FA6] leading-relaxed">
-                  当前底图模式下，势力填色与地理区块填色已自动暂停；切回「彩色地貌」即可恢复叠加。
-                </p>
-              )}
             </div>
 
             {/* Reset Action */}
@@ -1056,15 +994,8 @@ export default function App() {
 
       {activeTab === 'industry' && (
         <IndustryReferenceView
-          onTryMode={(mode, geoRegions) => {
-            setRenderMode(mode);
-            if (typeof geoRegions === 'boolean') {
-              setLayers((l) => ({
-                ...l,
-                geoRegions,
-                voronoiFill: geoRegions ? false : l.voronoiFill,
-              }));
-            }
+          onTryMode={(mode) => {
+            handleSelectRenderMode(mode);
             setActiveTab('map');
           }}
         />

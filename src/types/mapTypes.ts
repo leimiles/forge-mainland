@@ -1,4 +1,4 @@
-export type EraId = 'fenghuo_zhuhou' | 'sanjia_fenjin' | 'zhanguo_qixiong';
+export type EraId = 'pingwang_dongqian' | 'sanjia_fenjin' | 'zhanguo_qixiong';
 
 export type FactionId =
   | 'qin'
@@ -17,7 +17,12 @@ export type FactionId =
   | 'jin'
   | 'zheng'
   | 'chen'
-  | 'wey';
+  | 'wey'
+  | 'yiqu'
+  | 'beidi'
+  | 'donghu'
+  | 'dongyi'
+  | 'xiongnu';
 
 export type GeoRegionId =
   | 'guanzhong'
@@ -43,7 +48,7 @@ export type BorderType = 'plain' | 'river' | 'mountain_ridge' | 'coast';
 
 export type ToolMode = 'select' | 'add_settlement' | 'add_chokepoint' | 'connect_route';
 
-export type MapRenderMode = 'hybrid' | 'dem' | 'cost' | 'province_id';
+export type MapRenderMode = 'political' | 'geo_regions' | 'terrain' | 'cost' | 'province_id';
 
 export type WorkspaceTab = 'map' | 'schema' | 'table' | 'industry';
 
@@ -157,16 +162,12 @@ export interface VoronoiConfig {
 }
 
 export interface LayerVisibility {
-  dem: boolean;
-  contours: boolean;
-  rivers: boolean;
-  mountains: boolean;
-  voronoiFill: boolean;
-  voronoiBorders: boolean;
   settlements: boolean;
   chokepoints: boolean;
   routes: boolean;
-  geoRegions: boolean;
+  rivers: boolean;
+  mountains: boolean;
+  contours: boolean;
 }
 
 export interface TerritoryAdjacency {

@@ -238,8 +238,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const useHD =
-      Boolean(dem.hdVisual) && (renderMode === 'hybrid' || renderMode === 'dem' || renderMode === 'cost');
+    const useHD = Boolean(dem.hdVisual) && renderMode !== 'province_id';
     const visW = useHD ? dem.hdVisual!.width : dem.width;
     const visH = useHD ? dem.hdVisual!.height : dem.height;
     const vW = dem.width;
@@ -293,11 +292,24 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             data[p + 2] = 46;
             data[p + 3] = 255;
           } else {
-            const [r, g, b] = settlements[owner].provinceRgb;
+            const [pr, pg, pb] = settlements[owner].provinceRgb;
             const highlight = owner === selectedOwnerIdx ? 1.24 : 1;
-            data[p] = Math.min(255, Math.round(r * highlight));
-            data[p + 1] = Math.min(255, Math.round(g * highlight));
-            data[p + 2] = Math.min(255, Math.round(b * highlight));
+            let r = Math.min(255, pr * highlight);
+            let g = Math.min(255, pg * highlight);
+            let b = Math.min(255, pb * highlight);
+            if (layers.contours && x > 0 && y > 0) {
+              const band = Math.floor(elevArr[idx] / 400);
+              const bandL = Math.floor(elevArr[idx - 1] / 400);
+              const bandU = Math.floor(elevArr[idx - visW] / 400);
+              if (band !== bandL || band !== bandU) {
+                r *= 0.84;
+                g *= 0.84;
+                b *= 0.84;
+              }
+            }
+            data[p] = Math.round(r);
+            data[p + 1] = Math.round(g);
+            data[p + 2] = Math.round(b);
             data[p + 3] = 255;
           }
           continue;
@@ -338,8 +350,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             b = cb * shadeFactor;
           }
 
-          // Subtle crisp territory borders at HD resolution so users verify borders align with red ridges
-          if (owner >= 0 && (layers.settlements || layers.voronoiFill || layers.geoRegions)) {
+          // Optional 400m contour lines on cost heatmap for ridge-to-cost verification
+          if (layers.contours && x > 0 && y > 0) {
+            const band = Math.floor(elevArr[idx] / 400);
+            const bandL = Math.floor(elevArr[idx - 1] / 400);
+            const bandU = Math.floor(elevArr[idx - visW] / 400);
+            if (band !== bandL || band !== bandU) {
+              r *= 0.78;
+              g *= 0.78;
+              b *= 0.78;
+            }
+          }
+
+          // Subtle crisp territory borders when 城池与辖区 is toggled on
+          if (owner >= 0 && layers.settlements) {
             const rightVx = Math.min(vW - 1, Math.floor((x + 1) * scaleX));
             const downVy = Math.min(vH - 1, Math.floor((y + 1) * scaleY));
             const nR = voronoi.ownerIndex[vy * vW + rightVx];
@@ -371,15 +395,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
         const elev = elevArr[idx];
         const shade = shadeArr[idx] / 255;
-        let [r, g, b] = layers.dem ? hypsometricColor(elev) : [34, 44, 56];
+        let [r, g, b] = hypsometricColor(elev);
 
         // Apply crisp Lambertian hillshade modulation
-        if (layers.dem) {
-          const shadeFactor = 0.46 + shade * 0.88;
-          r *= shadeFactor;
-          g *= shadeFactor;
-          b *= shadeFactor;
-        }
+        const shadeFactor = 0.46 + shade * 0.88;
+        r *= shadeFactor;
+        g *= shadeFactor;
+        b *= shadeFactor;
 
         // Contour elevation intervals (every 400m)
         if (layers.contours && x > 0 && y > 0) {
@@ -393,9 +415,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           }
         }
 
-        // Blend Geographic Macro-Region Fill OR Faction Voronoi Fill in hybrid mode
-        if (renderMode === 'hybrid' && owner >= 0) {
-          if (layers.geoRegions) {
+        // Blend Political Faction OR Geographic Macro-Region Fill strictly by Map Mode
+        if (owner >= 0) {
+          if (renderMode === 'geo_regions') {
             const [gr, gg, gb] = geoRegionRgbByOwner[owner];
             const alpha =
               selectedGeoRegionId !== null
@@ -408,7 +430,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             r = r * (1 - alpha) + gr * alpha;
             g = g * (1 - alpha) + gg * alpha;
             b = b * (1 - alpha) + gb * alpha;
-          } else if (layers.voronoiFill) {
+          } else if (renderMode === 'political') {
             const [fr, fg, fb] = factionRgbByOwner[owner];
             const alpha =
               selectedFactionId !== null
@@ -432,7 +454,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }
 
         // Crisp 1-2px Macro-Region / National Borders vs City Territory Borders at HD resolution
-        if (owner >= 0 && (layers.settlements || layers.voronoiFill || layers.geoRegions)) {
+        const showNationalBorders = renderMode === 'political';
+        const showGeoRegionBorders = renderMode === 'geo_regions';
+        if (owner >= 0 && (layers.settlements || showNationalBorders || showGeoRegionBorders)) {
           const rightVx = Math.min(vW - 1, Math.floor((x + 1) * scaleX));
           const downVy = Math.min(vH - 1, Math.floor((y + 1) * scaleY));
           const leftVx = Math.max(0, Math.floor((x - 1) * scaleX));
@@ -466,18 +490,24 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
             const isSelectedBorder = layers.settlements && owner === selectedOwnerIdx;
             const isSelectedFactionOuter =
-              selectedFactionId !== null && myFaction === selectedFactionId && isNationalBorder;
+              showNationalBorders &&
+              selectedFactionId !== null &&
+              myFaction === selectedFactionId &&
+              isNationalBorder;
             const isSelectedRegionOuter =
-              selectedGeoRegionId !== null && myRegion === selectedGeoRegionId && isGeoRegionBorder;
+              showGeoRegionBorders &&
+              selectedGeoRegionId !== null &&
+              myRegion === selectedGeoRegionId &&
+              isGeoRegionBorder;
             if (isSelectedBorder || isSelectedFactionOuter || isSelectedRegionOuter) {
               r = 240;
               g = 186;
               b = 68;
-            } else if (isGeoRegionBorder && layers.geoRegions) {
+            } else if (isGeoRegionBorder && showGeoRegionBorders) {
               r = r * 0.2 + 238 * 0.8;
               g = g * 0.2 + 232 * 0.8;
               b = b * 0.2 + 206 * 0.8;
-            } else if (isNationalBorder && layers.voronoiFill) {
+            } else if (isNationalBorder && showNationalBorders) {
               r = r * 0.22 + 242 * 0.78;
               g = g * 0.22 + 228 * 0.78;
               b = b * 0.22 + 190 * 0.78;
@@ -943,7 +973,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   // Compute largest contiguous territory centroid for each Geographic Macro-Region (地理区块)
   const geoRegionLabels = useMemo(() => {
-    if (!layers.geoRegions) return [];
+    if (renderMode !== 'geo_regions') return [];
     const { width, height, ownerIndex } = voronoi;
     const total = width * height;
     const regionIds: GeoRegionId[] = Object.keys(GEO_REGIONS) as GeoRegionId[];
@@ -1043,7 +1073,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
 
     return results;
-  }, [voronoi, settlements, layers.geoRegions]);
+  }, [voronoi, settlements, renderMode]);
 
   // Pointer handlers
   const handleWheel = (e: React.WheelEvent) => {
@@ -1204,7 +1234,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
         const ownerSettlement = exactLand && owner >= 0 ? settlements[owner] : undefined;
         if (ownerSettlement) {
-          if (layers.geoRegions) {
+          if (renderMode === 'geo_regions') {
             const rid = getSettlementGeoRegionId(ownerSettlement);
             onSelect(
               selected?.kind === 'geoRegion' && selected.id === rid
@@ -1212,12 +1242,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 : { kind: 'geoRegion', id: rid }
             );
             resolved = true;
-          } else if (layers.voronoiFill || renderMode === 'province_id') {
+          } else if (renderMode === 'political') {
             const fid = ownerSettlement.factionByEra[era];
             onSelect(
               selected?.kind === 'faction' && selected.id === fid
                 ? null
                 : { kind: 'faction', id: fid }
+            );
+            resolved = true;
+          } else if (renderMode === 'province_id') {
+            onSelect(
+              selected?.kind === 'settlement' && selected.id === ownerSettlement.id
+                ? null
+                : { kind: 'settlement', id: ownerSettlement.id }
             );
             resolved = true;
           }
@@ -1766,8 +1803,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Geographic Macro-Region Labels (tied to 地理区块 layer) */}
-          {layers.geoRegions && (renderMode === 'hybrid' || renderMode === 'province_id') && (
+          {/* Geographic Macro-Region Labels (exclusively in 地理大区 Map Mode) */}
+          {renderMode === 'geo_regions' && (
             <g className="pointer-events-none">
               {geoRegionLabels.map((gl) => {
                 const scaledSize = gl.fontSize / Math.pow(zoom, 0.35);
@@ -1807,10 +1844,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             </g>
           )}
 
-          {/* Grand-Strategy Faction / Country Name Labels (tied to 势力与国界 layer) */}
-          {!layers.geoRegions &&
-            layers.voronoiFill &&
-            (renderMode === 'hybrid' || renderMode === 'province_id') && (
+          {/* Grand-Strategy Faction / Country Name Labels (exclusively in 政治势力 Map Mode) */}
+          {renderMode === 'political' && (
               <g className="pointer-events-none">
                 {factionLabels.map((fl) => {
                   const scaledSize = fl.fontSize / Math.pow(zoom, 0.35);
@@ -2026,8 +2061,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           </div>
         </div>
       ) : (
-        (renderMode === 'hybrid' || renderMode === 'dem') &&
-        layers.dem && (
+        (renderMode === 'political' || renderMode === 'geo_regions' || renderMode === 'terrain') && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
             className="absolute top-3 left-3 px-3 py-2 bg-[#0D141C]/90 border border-[#243040] rounded-md pointer-events-auto"
