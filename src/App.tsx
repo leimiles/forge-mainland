@@ -611,7 +611,7 @@ export default function App() {
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>导出 GeoJSON</span>
+            <span>导出九州 GeoJson</span>
           </button>
         </div>
       </header>
