@@ -417,9 +417,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 34.79,
     tier: 'mega',
     voronoiWeight: 1.15,
-    factionByEra: { pingwang_dongqian: 'song', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
+    factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
     provinceRgb: [108, 84, 158],
-    note: '古浚仪之地，东周初属宋郑之交；战国魏惠王迁都大梁，开鸿沟连通济、淮水系，成中原漕运枢纽。',
+    note: '古启封、浚仪之地，东周初属郑国（郑庄公置启封）；战国魏惠王迁都大梁，开鸿沟连通济、淮水系，成中原漕运枢纽。',
   },
   {
     id: 'city_yewang',
@@ -897,7 +897,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'medium',
     lon: 111.244,
     lat: 34.807,
-    note: '连接晋南安邑与豫西洛邑的古黄河战略要津。',
+    note: '山西平陆南古黄河战略要津，扼守渭黄洛黄河漕运干线，亦为晋南通豫西古渡口。',
   },
   {
     id: 'pass_minge',
@@ -956,15 +956,15 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
   },
   {
     id: 'pass_zuili_gate',
-    name: '檇李水塞',
-    modernRef: '苏嘉交界古吴越水防线',
+    name: '檇李古塞',
+    modernRef: '苏嘉交界古吴越陆防线',
     kind: 'mountain_pass',
     tier: 'small',
     scaleLevel: 2,
     lon: 120.75,
     lat: 30.98,
     controlsRouteId: 'route_gusu_zuili_land',
-    note: '太湖东岸水网密布之吴越分界陆路关卡。',
+    note: '太湖东岸吴越分界陆路险塞，控扼吴越古道北段。',
   },
   {
     id: 'pass_qiantang',
@@ -1044,7 +1044,6 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_daliang_puyang', name: '梁濮官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '大梁北渡古济水通卫都濮阳官道' },
   { id: 'route_puyang_handan', name: '卫赵平原道', nameSource: 'geographic', from: 'city_puyang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '濮阳北上邯郸黄淮—河北衔接干道' },
   { id: 'route_puyang_liaocheng', name: '卫齐河济道', nameSource: 'geographic', from: 'city_puyang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '濮阳东北通齐西聊城河济平原大道' },
-  { id: 'route_daliang_liaocheng', name: '梁聊平原道', nameSource: 'geographic', from: 'city_daliang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '大梁东北出聊城平原大道' },
   { id: 'route_daliang_liaocheng_water', name: '古济水漕道', nameSource: 'historical', from: 'city_daliang', to: 'city_liaocheng', routeType: 'river_way', chokepointIds: [], note: '古济水独流入海主漕运干线' },
   { id: 'route_daliang_handan', name: '卫魏北上大道', nameSource: 'geographic', from: 'city_daliang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '大梁北上邯郸平原干道' },
   { id: 'route_daliang_handan_water', name: '古黄河故道航线', nameSource: 'historical', from: 'city_daliang', to: 'city_handan', routeType: 'river_way', chokepointIds: [], note: '宿胥口北流古黄河下游水运' },
@@ -1104,7 +1103,7 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_meili_gusu_land', name: '梅里—姑苏官道', nameSource: 'geographic', scaleLevel: 1, from: 'city_meili', to: 'city_gusu', routeType: 'official_road', chokepointIds: [], note: '吴国旧都梅里至新都姑苏畿辅干道' },
   { id: 'route_meili_gusu_water', name: '太湖北岸水道', nameSource: 'historical', scaleLevel: 1, from: 'city_meili', to: 'city_gusu', routeType: 'river_way', chokepointIds: [], note: '循太湖北岸与胥溪水网直抵姑苏城下' },
 
-  { id: 'route_gusu_zuili_land', name: '吴越古道北段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'official_road', chokepointIds: ['pass_zuili_gate'], note: '姑苏南经檇李水塞抵嘉兴古官道' },
+  { id: 'route_gusu_zuili_land', name: '吴越古道北段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'official_road', chokepointIds: ['pass_zuili_gate'], note: '姑苏南经檇李古塞抵嘉兴古官道' },
   { id: 'route_gusu_zuili_water', name: '江南古运河中段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'river_way', chokepointIds: [], note: '太湖东岸苏嘉舟师主航道' },
 
   { id: 'route_zuili_guling_land', name: '吴越古道中段', nameSource: 'historical', scaleLevel: 1, from: 'city_zuili', to: 'city_guling', routeType: 'official_road', chokepointIds: [], note: '循杭嘉湖平原南抵钱塘固陵官道' },

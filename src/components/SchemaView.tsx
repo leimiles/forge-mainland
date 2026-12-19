@@ -12,6 +12,7 @@ import {
   triggerDataUrlDownload,
   triggerFileDownload,
 } from '../engine/exporters';
+import { computeAllRoutePaths } from '../engine/voronoiEngine';
 import {
   Chokepoint,
   DEMGrid,
@@ -63,19 +64,24 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   const hdWidth = dem.hdVisual?.width ?? dem.width;
   const hdHeight = dem.hdVisual?.height ?? dem.height;
 
+  const allRoutePaths = useMemo(
+    () => computeAllRoutePaths(routes, settlements, chokepoints, dem, config),
+    [routes, settlements, chokepoints, dem, config]
+  );
+
   const masterGeoJSON = useMemo(
-    () => buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config),
-    [settlements, chokepoints, routes, dem, voronoi, era, config]
+    () => buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths),
+    [settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths]
   );
 
   const paradoxData = useMemo(
-    () => buildParadoxFormat(settlements, chokepoints, routes, voronoi, era),
-    [settlements, chokepoints, routes, voronoi, era]
+    () => buildParadoxFormat(settlements, chokepoints, routes, voronoi, era, dem, config, allRoutePaths),
+    [settlements, chokepoints, routes, voronoi, era, dem, config, allRoutePaths]
   );
 
   const engineRuntime = useMemo(
-    () => buildEngineRuntimeJSON(settlements, chokepoints, routes, dem, voronoi, era, config),
-    [settlements, chokepoints, routes, dem, voronoi, era, config]
+    () => buildEngineRuntimeJSON(settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths),
+    [settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths]
   );
 
   const rasterManifest = useMemo(

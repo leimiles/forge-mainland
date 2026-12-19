@@ -354,7 +354,8 @@ export function buildMasterGeoJSON(
   dem: DEMGrid,
   voronoi: VoronoiResult,
   era: EraId,
-  config: VoronoiConfig
+  config: VoronoiConfig,
+  precomputedRoutePaths?: Record<string, [number, number][]>
 ) {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
@@ -391,7 +392,8 @@ export function buildMasterGeoJSON(
     };
   });
 
-  const allRoutePaths = computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
+  const allRoutePaths =
+    precomputedRoutePaths ?? computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
 
   const chokepointFeatures = chokepoints.map((c) => {
     const elev = sampleElevationAt(dem, c.lon, c.lat);
@@ -601,7 +603,10 @@ export function buildParadoxFormat(
   chokepoints: Chokepoint[],
   routes: RouteEdge[],
   voronoi: VoronoiResult,
-  era: EraId
+  era: EraId,
+  dem?: DEMGrid,
+  config?: VoronoiConfig,
+  precomputedRoutePaths?: Record<string, [number, number][]>
 ): { definitionCsv: string; adjacenciesCsv: string } {
   const idToNum = new Map<string, number>();
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
@@ -625,29 +630,38 @@ export function buildParadoxFormat(
     );
   });
 
+  const resolvedRoutePaths =
+    precomputedRoutePaths ??
+    (dem && config ? computeAllRoutePaths(routes, settlements, chokepoints, dem, config) : undefined);
   const cpById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
   const adjLines = ['From;To;Type;Channel;RouteName;NameSource;ScaleLevel;Through;start_x;start_y;stop_x;stop_y;Comment'];
   for (const r of routes) {
     const fromPid = idToNum.get(r.from);
     const toPid = idToNum.get(r.to);
     if (!fromPid || !toPid) continue;
-    const cp = r.chokepointIds[0] ? cpById[r.chokepointIds[0]] : null;
-    const channel = r.routeType === 'river_way' ? 'waterway' : 'land';
-    const type =
-      r.routeType === 'river_way'
-        ? 'navigable_waterway'
-        : r.chokepointIds.length > 0
-          ? 'chokepoint_pass'
-          : r.routeType === 'mountain_trail'
-            ? 'mountain_corridor'
-            : 'land_corridor';
+    const isWater = r.routeType === 'river_way';
+    const lockingCps = isWater
+      ? resolvedRoutePaths
+        ? getFordsLockingWaterway(r.id, chokepoints, resolvedRoutePaths)
+        : []
+      : r.chokepointIds.map((cpId) => cpById[cpId]).filter((cp): cp is Chokepoint => Boolean(cp));
+    const channel = isWater ? 'waterway' : 'land';
+    const type = isWater
+      ? 'navigable_waterway'
+      : lockingCps.length > 0
+        ? 'chokepoint_pass'
+        : r.routeType === 'mountain_trail'
+          ? 'mountain_corridor'
+          : 'land_corridor';
     const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById));
     const nameSource = r.nameSource || 'geographic';
+    const throughVal = lockingCps.length > 0 ? lockingCps.map((cp) => cp.id).join('|') : '-1';
+    const cpNames = lockingCps.map((cp) => cp.name).join('、');
     const comment = sanitizeCsvField(
-      cp ? `${cp.name} | ${r.note || r.routeType}` : r.note || r.routeType
+      cpNames ? `${cpNames} | ${r.note || r.routeType}` : r.note || r.routeType
     );
     adjLines.push(
-      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${r.scaleLevel ?? 1};${cp ? cp.id : -1};-1;-1;-1;-1;${comment}`
+      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${r.scaleLevel ?? 1};${throughVal};-1;-1;-1;-1;${comment}`
     );
   }
 
@@ -669,11 +683,13 @@ export function buildEngineRuntimeJSON(
   dem: DEMGrid,
   voronoi: VoronoiResult,
   era: EraId,
-  config: VoronoiConfig
+  config: VoronoiConfig,
+  precomputedRoutePaths?: Record<string, [number, number][]>
 ) {
   const sMap = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
-  const graphRoutePaths = computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
+  const graphRoutePaths =
+    precomputedRoutePaths ?? computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
   const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
   const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
