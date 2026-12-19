@@ -1,6 +1,11 @@
 import React from 'react';
 import { Compass, Trash2 } from 'lucide-react';
-import { FACTIONS, HISTORICAL_BOOKMARKS } from '../data/warringStatesData';
+import {
+  FACTIONS,
+  GEO_REGIONS,
+  getSettlementGeoRegionId,
+  HISTORICAL_BOOKMARKS,
+} from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
 import { computeRouteMetrics } from '../engine/voronoiEngine';
 import {
@@ -10,6 +15,7 @@ import {
   DEMGrid,
   EraId,
   FactionId,
+  GeoRegionId,
   RouteEdge,
   RouteType,
   SelectedEntity,
@@ -243,27 +249,48 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
           </label>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[#8B9BB0]">当前时期势力归属</span>
-            <select
-              value={activeFaction}
-              onChange={(e) =>
-                onUpdateSettlement(st.id, {
-                  factionByEra: {
-                    ...st.factionByEra,
-                    [era]: e.target.value as FactionId,
-                  },
-                })
-              }
-              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
-            >
-              {Object.values(FACTIONS).map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[#8B9BB0]">当前时期势力</span>
+              <select
+                value={activeFaction}
+                onChange={(e) =>
+                  onUpdateSettlement(st.id, {
+                    factionByEra: {
+                      ...st.factionByEra,
+                      [era]: e.target.value as FactionId,
+                    },
+                  })
+                }
+                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+              >
+                {Object.values(FACTIONS).map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[#8B9BB0]">所属地理区块</span>
+              <select
+                value={getSettlementGeoRegionId(st)}
+                onChange={(e) =>
+                  onUpdateSettlement(st.id, {
+                    geoRegionId: e.target.value as GeoRegionId,
+                  })
+                }
+                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+              >
+                {Object.values(GEO_REGIONS).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
             <label className="flex flex-col gap-1">

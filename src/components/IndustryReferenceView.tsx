@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight } from 'lucide-react';
 
 interface IndustryReferenceViewProps {
-  onTryMode: (mode: 'hybrid' | 'cost' | 'province_id', hexGrid?: boolean) => void;
+  onTryMode: (mode: 'hybrid' | 'cost' | 'province_id', geoRegions?: boolean) => void;
 }
 
 export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ onTryMode }) => {
@@ -61,12 +61,12 @@ export const IndustryReferenceView: React.FC<IndustryReferenceViewProps> = ({ on
       onAction: () => onTryMode('cost', false),
     },
     {
-      studio: '光荣特库摩（三国志 11）',
-      architecture: '六边形战棋格网（Hex Grid）+ 城池关隘宏观图',
-      files: ['hex_terrain_map.bin', 'city_facility_table.json', 'height_splat_baked'],
+      studio: 'P社区域视图 / 率土之滨 · 全面战争州郡大区',
+      architecture: '自然地理区块（Geographic Regions / 州郡大区）',
+      files: ['region.txt', 'area.txt', 'macro_regions.geojson', 'climate_supply.json'],
       whyItWorks:
-        '将真实地理抽象为大尺度六边形格网，每格烘焙海拔、地形（平地/栈道/湿地/浅滩/高山）及所属都市 ID；关隘与港口占据关键单格走廊。上游用校准后的 GeoJSON + DEM 可自动切片生成整张六边形地图。',
-      actionLabel: '在工作台叠加三国志 11 六边形格网',
+        '大战略游戏普遍在“城池/省份”之上抽象一层按山川盆地划分的地理区块（如关中盆地、江汉平原、巴蜀盆地、三晋高原、齐鲁海岱等）。既帮助玩家一眼看懂战略大局，也直接承载大区占领加成、气候粮产与 AI 战略重心。',
+      actionLabel: '在工作台预览「地理区块」图层',
       onAction: () => onTryMode('hybrid', true),
     },
   ];

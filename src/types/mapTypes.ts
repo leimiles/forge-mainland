@@ -19,6 +19,20 @@ export type FactionId =
   | 'chen'
   | 'wey';
 
+export type GeoRegionId =
+  | 'guanzhong'
+  | 'bashu'
+  | 'hanzhong'
+  | 'sanjin'
+  | 'zhongyuan'
+  | 'hebei'
+  | 'liaodong'
+  | 'qilu'
+  | 'jianghan'
+  | 'jianghuai'
+  | 'jiangnan'
+  | 'xiangnan';
+
 export type SettlementTier = 'imperial' | 'capital' | 'fortress' | 'town';
 
 export type ChokepointKind = 'mountain_pass' | 'river_ford' | 'fortified_gate';
@@ -49,6 +63,15 @@ export interface FactionInfo {
   textColor: string;
 }
 
+export interface GeoRegionInfo {
+  id: GeoRegionId;
+  name: string;
+  color: string;
+  strokeColor: string;
+  textColor: string;
+  summary: string;
+}
+
 export interface Settlement {
   id: string;
   name: string;
@@ -59,6 +82,7 @@ export interface Settlement {
   voronoiWeight: number;
   baseArable: number;
   factionByEra: Record<EraId, FactionId>;
+  geoRegionId?: GeoRegionId;
   provinceRgb: [number, number, number];
   note?: string;
 }
@@ -124,7 +148,7 @@ export interface LayerVisibility {
   settlements: boolean;
   chokepoints: boolean;
   routes: boolean;
-  hexGrid: boolean;
+  geoRegions: boolean;
 }
 
 export interface TerritoryAdjacency {

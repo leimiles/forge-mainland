@@ -3,6 +3,8 @@ import { ChevronDown, ChevronUp, Maximize2, Minus, Mountain, Plus } from 'lucide
 import {
   CHINA_BOUNDS,
   FACTIONS,
+  GEO_REGIONS,
+  getSettlementGeoRegionId,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
 } from '../data/warringStatesData';
@@ -12,6 +14,7 @@ import {
   DEMGrid,
   EraId,
   FactionId,
+  GeoRegionId,
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
@@ -170,6 +173,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     lat: number;
     elev: number;
     ownerName: string;
+    regionName: string;
     cost: number;
   } | null>(null);
 
@@ -263,6 +267,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     const factionRgbByOwner = settlements.map((s) => hexToRgb(FACTIONS[s.factionByEra[era]].color));
     const factionIdByOwner = settlements.map((s) => s.factionByEra[era]);
+    const geoRegionIdByOwner = settlements.map((s) => getSettlementGeoRegionId(s));
+    const geoRegionRgbByOwner = geoRegionIdByOwner.map((gid) => hexToRgb(GEO_REGIONS[gid].color));
     const selectedOwnerIdx =
       selected?.kind === 'settlement'
         ? settlements.findIndex((s) => s.id === selected.id)
@@ -349,13 +355,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           }
         }
 
-        // Blend Faction Voronoi Fill in hybrid mode
-        if (renderMode === 'hybrid' && layers.voronoiFill && owner >= 0) {
-          const [fr, fg, fb] = factionRgbByOwner[owner];
-          const alpha = owner === selectedOwnerIdx ? 0.52 : 0.34;
-          r = r * (1 - alpha) + fr * alpha;
-          g = g * (1 - alpha) + fg * alpha;
-          b = b * (1 - alpha) + fb * alpha;
+        // Blend Geographic Macro-Region Fill OR Faction Voronoi Fill in hybrid mode
+        if (renderMode === 'hybrid' && owner >= 0) {
+          if (layers.geoRegions) {
+            const [gr, gg, gb] = geoRegionRgbByOwner[owner];
+            const alpha = owner === selectedOwnerIdx ? 0.56 : 0.42;
+            r = r * (1 - alpha) + gr * alpha;
+            g = g * (1 - alpha) + gg * alpha;
+            b = b * (1 - alpha) + gb * alpha;
+          } else if (layers.voronoiFill) {
+            const [fr, fg, fb] = factionRgbByOwner[owner];
+            const alpha = owner === selectedOwnerIdx ? 0.52 : 0.34;
+            r = r * (1 - alpha) + fr * alpha;
+            g = g * (1 - alpha) + fg * alpha;
+            b = b * (1 - alpha) + fb * alpha;
+          }
         }
 
         // Subtle water/marsh tint on raster if rivers layer is enabled
@@ -365,8 +379,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           b = b * 0.52 + 114 * 0.48;
         }
 
-        // Crisp 1-2px National Borders vs City Territory Borders at HD resolution
-        if (owner >= 0 && (layers.settlements || layers.voronoiFill)) {
+        // Crisp 1-2px Macro-Region / National Borders vs City Territory Borders at HD resolution
+        if (owner >= 0 && (layers.settlements || layers.voronoiFill || layers.geoRegions)) {
           const rightVx = Math.min(vW - 1, Math.floor((x + 1) * scaleX));
           const downVy = Math.min(vH - 1, Math.floor((y + 1) * scaleY));
           const leftVx = Math.max(0, Math.floor((x - 1) * scaleX));
@@ -391,11 +405,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               (nL >= 0 && nL !== owner && factionIdByOwner[nL] !== myFaction) ||
               (nU >= 0 && nU !== owner && factionIdByOwner[nU] !== myFaction);
 
+            const myRegion = geoRegionIdByOwner[owner];
+            const isGeoRegionBorder =
+              (nR >= 0 && nR !== owner && geoRegionIdByOwner[nR] !== myRegion) ||
+              (nD >= 0 && nD !== owner && geoRegionIdByOwner[nD] !== myRegion) ||
+              (nL >= 0 && nL !== owner && geoRegionIdByOwner[nL] !== myRegion) ||
+              (nU >= 0 && nU !== owner && geoRegionIdByOwner[nU] !== myRegion);
+
             const isSelectedBorder = layers.settlements && owner === selectedOwnerIdx;
             if (isSelectedBorder) {
               r = 240;
               g = 186;
               b = 68;
+            } else if (isGeoRegionBorder && layers.geoRegions) {
+              r = r * 0.2 + 238 * 0.8;
+              g = g * 0.2 + 232 * 0.8;
+              b = b * 0.2 + 206 * 0.8;
             } else if (isNationalBorder && layers.voronoiFill) {
               r = r * 0.22 + 242 * 0.78;
               g = g * 0.22 + 228 * 0.78;
@@ -560,29 +585,109 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return { samples, maxScale };
   }, [dem, profileLat]);
 
-  // Precompute optional RTK11-style hex grid lines
-  const hexPaths = useMemo(() => {
-    if (!layers.hexGrid) return '';
-    const r = 18;
-    const dx = Math.sqrt(3) * r;
-    const dy = 1.5 * r;
-    const parts: string[] = [];
-    for (let row = 0; row * dy <= WORLD_H + r; row++) {
-      for (let col = 0; col * dx <= WORLD_W + r; col++) {
-        const cx = col * dx + (row % 2 === 1 ? dx / 2 : 0);
-        const cy = row * dy;
-        let path = '';
-        for (let i = 0; i < 6; i++) {
-          const ang = ((60 * i - 30) * Math.PI) / 180;
-          const vx = (cx + r * Math.cos(ang)).toFixed(1);
-          const vy = (cy + r * Math.sin(ang)).toFixed(1);
-          path += i === 0 ? `M${vx},${vy}` : `L${vx},${vy}`;
-        }
-        parts.push(path + 'Z');
+  // Compute largest contiguous territory centroid for each Geographic Macro-Region (地理区块)
+  const geoRegionLabels = useMemo(() => {
+    if (!layers.geoRegions) return [];
+    const { width, height, ownerIndex } = voronoi;
+    const total = width * height;
+    const regionIds: GeoRegionId[] = Object.keys(GEO_REGIONS) as GeoRegionId[];
+    const regionIndexMap = new Map<GeoRegionId, number>();
+    regionIds.forEach((rid, idx) => regionIndexMap.set(rid, idx));
+
+    const pixelRegion = new Int16Array(total);
+    pixelRegion.fill(-1);
+    for (let i = 0; i < total; i++) {
+      const o = ownerIndex[i];
+      if (o >= 0 && settlements[o]) {
+        const ri = regionIndexMap.get(getSettlementGeoRegionId(settlements[o]));
+        if (ri !== undefined) pixelRegion[i] = ri;
       }
     }
-    return parts.join('');
-  }, [layers.hexGrid]);
+
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    const bestByRegion = new Map<
+      GeoRegionId,
+      { count: number; sumX: number; sumY: number; minX: number; maxX: number }
+    >();
+
+    for (let i = 0; i < total; i++) {
+      const ri = pixelRegion[i];
+      if (ri < 0 || visited[i]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = i;
+      visited[i] = 1;
+
+      let count = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let minX = width;
+      let maxX = 0;
+
+      while (head < tail) {
+        const cur = queue[head++];
+        const cx = cur % width;
+        const cy = (cur - cx) / width;
+        count++;
+        sumX += cx;
+        sumY += cy;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+
+        const neighbors = [
+          cx + 1 < width ? cur + 1 : -1,
+          cx - 1 >= 0 ? cur - 1 : -1,
+          cy + 1 < height ? cur + width : -1,
+          cy - 1 >= 0 ? cur - width : -1,
+        ];
+        for (const n of neighbors) {
+          if (n >= 0 && !visited[n] && pixelRegion[n] === ri) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+
+      const rid = regionIds[ri];
+      const existing = bestByRegion.get(rid);
+      if (!existing || count > existing.count) {
+        bestByRegion.set(rid, { count, sumX, sumY, minX, maxX });
+      }
+    }
+
+    const results: {
+      regionId: GeoRegionId;
+      name: string;
+      x: number;
+      y: number;
+      fontSize: number;
+      color: string;
+    }[] = [];
+
+    for (const [rid, comp] of bestByRegion.entries()) {
+      if (comp.count < 35) continue;
+      const gx = comp.sumX / comp.count;
+      const gy = comp.sumY / comp.count;
+      const wx = (gx / (width - 1)) * WORLD_W;
+      const wy = (gy / (height - 1)) * WORLD_H;
+      const spanPx = ((comp.maxX - comp.minX) / width) * WORLD_W;
+      const sizeFromArea = Math.sqrt(comp.count) * 0.34;
+      const fontSize = Math.max(11.5, Math.min(20, Math.min(sizeFromArea, spanPx * 0.24)));
+      const info = GEO_REGIONS[rid];
+      results.push({
+        regionId: rid,
+        name: info.name,
+        x: wx,
+        y: wy,
+        fontSize,
+        color: info.textColor,
+      });
+    }
+
+    return results;
+  }, [voronoi, settlements, layers.geoRegions]);
 
   // Pointer handlers
   const handleWheel = (e: React.WheelEvent) => {
@@ -663,11 +768,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         exactLand = dem.hdVisual.isLand[hIdx] === 1;
       }
 
+      const ownerSettlement = exactLand && owner >= 0 ? settlements[owner] : undefined;
+      const regionName = !exactLand
+        ? '海域'
+        : ownerSettlement
+        ? GEO_REGIONS[getSettlementGeoRegionId(ownerSettlement)].name
+        : '未分区';
+
       setHoverInfo({
         lon,
         lat,
         elev: exactLand ? exactElev : -1,
-        ownerName: exactLand ? (owner >= 0 ? settlements[owner].name : '无归属') : '海域',
+        ownerName: exactLand ? (ownerSettlement ? ownerSettlement.name : '无归属') : '海域',
+        regionName,
         cost: Number(voronoi.costField[idx].toFixed(1)),
       });
     } else {
@@ -879,18 +992,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               stroke="#5C7C99"
               strokeOpacity={0.55}
               strokeWidth={1.1 / Math.sqrt(zoom)}
-              className="pointer-events-none"
-            />
-          )}
-
-          {/* Optional RTK11 Hex Grid Reference Overlay */}
-          {layers.hexGrid && (
-            <path
-              d={hexPaths}
-              fill="none"
-              stroke="#E2E8F0"
-              strokeOpacity={0.16}
-              strokeWidth={0.65 / Math.sqrt(zoom)}
               className="pointer-events-none"
             />
           )}
@@ -1158,38 +1259,73 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-          {/* Grand-Strategy Faction / Country Name Labels (tied to 势力与国界 layer) */}
-          {layers.voronoiFill && (renderMode === 'hybrid' || renderMode === 'province_id') && (
+          {/* Geographic Macro-Region Labels (tied to 地理区块 layer) */}
+          {layers.geoRegions && (renderMode === 'hybrid' || renderMode === 'province_id') && (
             <g className="pointer-events-none">
-              {factionLabels.map((fl) => {
-                const scaledSize = fl.fontSize / Math.pow(zoom, 0.35);
-                const opacity = layers.settlements ? 0.44 : 0.92;
+              {geoRegionLabels.map((gl) => {
+                const scaledSize = gl.fontSize / Math.pow(zoom, 0.35);
+                const opacity = layers.settlements ? 0.68 : 0.96;
                 return (
                   <text
-                    key={fl.factionId}
-                    x={fl.x}
-                    y={fl.y}
+                    key={gl.regionId}
+                    x={gl.x}
+                    y={gl.y}
                     textAnchor="middle"
                     dominantBaseline="central"
-                    fill={fl.color}
+                    fill={gl.color}
                     fillOpacity={opacity}
                     fontSize={scaledSize}
                     fontWeight={700}
-                    letterSpacing={scaledSize * 0.22}
+                    letterSpacing={scaledSize * 0.14}
                     style={{
                       paintOrder: 'stroke',
                       stroke: '#090F16',
-                      strokeOpacity: layers.settlements ? 0.42 : 0.85,
-                      strokeWidth: (layers.settlements ? 2.6 : 4.2) / Math.sqrt(zoom),
+                      strokeOpacity: layers.settlements ? 0.65 : 0.9,
+                      strokeWidth: (layers.settlements ? 3.0 : 4.2) / Math.sqrt(zoom),
                       strokeLinejoin: 'round',
                     }}
                   >
-                    {fl.name}
+                    {gl.name}
                   </text>
                 );
               })}
             </g>
           )}
+
+          {/* Grand-Strategy Faction / Country Name Labels (tied to 势力与国界 layer) */}
+          {!layers.geoRegions &&
+            layers.voronoiFill &&
+            (renderMode === 'hybrid' || renderMode === 'province_id') && (
+              <g className="pointer-events-none">
+                {factionLabels.map((fl) => {
+                  const scaledSize = fl.fontSize / Math.pow(zoom, 0.35);
+                  const opacity = layers.settlements ? 0.44 : 0.92;
+                  return (
+                    <text
+                      key={fl.factionId}
+                      x={fl.x}
+                      y={fl.y}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={fl.color}
+                      fillOpacity={opacity}
+                      fontSize={scaledSize}
+                      fontWeight={700}
+                      letterSpacing={scaledSize * 0.22}
+                      style={{
+                        paintOrder: 'stroke',
+                        stroke: '#090F16',
+                        strokeOpacity: layers.settlements ? 0.42 : 0.85,
+                        strokeWidth: (layers.settlements ? 2.6 : 4.2) / Math.sqrt(zoom),
+                        strokeLinejoin: 'round',
+                      }}
+                    >
+                      {fl.name}
+                    </text>
+                  );
+                })}
+              </g>
+            )}
 
           {/* Settlements (城池 / 都城) */}
           {layers.settlements &&
@@ -1508,7 +1644,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <span className="text-[#334155]">·</span>
             <span>通行代价 {hoverInfo.cost > 500 ? '不可行' : `${hoverInfo.cost}×`}</span>
             <span className="text-[#334155]">·</span>
-            <span className="text-[#E2E8F0] font-sans">归属：{hoverInfo.ownerName}</span>
+            <span className="text-[#E2E8F0] font-sans">
+              {layers.geoRegions
+                ? `地理区块：${hoverInfo.regionName}（${hoverInfo.ownerName}）`
+                : `归属：${hoverInfo.ownerName}`}
+            </span>
           </>
         ) : (
           <span className="font-sans">移动鼠标探查 DEM 高程、通行代价与 Voronoi 归属 · 拖拽城池可实时校准</span>

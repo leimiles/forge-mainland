@@ -15,6 +15,7 @@ import { CameraTarget, MapCanvas } from './components/MapCanvas';
 import { SchemaView } from './components/SchemaView';
 import {
   ERA_METADATA,
+  getSettlementGeoRegionId,
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
@@ -70,7 +71,7 @@ const DEFAULT_LAYERS: LayerVisibility = {
   settlements: true,
   chokepoints: true,
   routes: true,
-  hexGrid: false,
+  geoRegions: false,
 };
 
 function loadInitialState(): SavedDraft {
@@ -204,6 +205,16 @@ export default function App() {
   const handleAddSettlement = (lon: number, lat: number) => {
     const idx = settlements.length + 1;
     const id = `city_custom_${Date.now().toString(36).slice(-4)}`;
+    // Inherit geographic macro-region from nearest existing settlement
+    let nearest = settlements[0];
+    let bestDist = Infinity;
+    for (const s of settlements) {
+      const d = Math.hypot(s.lon - lon, s.lat - lat);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = s;
+      }
+    }
     const newCity: Settlement = {
       id,
       name: `新城${idx}`,
@@ -218,6 +229,7 @@ export default function App() {
         sanjia_fenjin: 'zhou',
         zhanguo_qixiong: 'qin',
       },
+      geoRegionId: nearest ? getSettlementGeoRegionId(nearest) : 'zhongyuan',
       provinceRgb: randomDistinctRgb(idx + Date.now()),
     };
     setSettlements((prev) => [...prev, newCity]);
@@ -728,7 +740,7 @@ export default function App() {
                         settlements: false,
                         chokepoints: false,
                         routes: false,
-                        hexGrid: false,
+                        geoRegions: false,
                       })
                     }
                     className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
@@ -766,11 +778,30 @@ export default function App() {
                     type="checkbox"
                     checked={layers.voronoiFill}
                     onChange={(e) =>
-                      setLayers((l) => ({ ...l, voronoiFill: e.target.checked }))
+                      setLayers((l) => ({
+                        ...l,
+                        voronoiFill: e.target.checked,
+                        geoRegions: e.target.checked ? false : l.geoRegions,
+                      }))
                     }
                     className="w-3.5 h-3.5 accent-[#D99B26]"
                   />
                   <span className="text-[11px] truncate">势力与国界</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={layers.geoRegions}
+                    onChange={(e) =>
+                      setLayers((l) => ({
+                        ...l,
+                        geoRegions: e.target.checked,
+                        voronoiFill: e.target.checked ? false : l.voronoiFill,
+                      }))
+                    }
+                    className="w-3.5 h-3.5 accent-[#D99B26]"
+                  />
+                  <span className="text-[11px] truncate">地理区块</span>
                 </label>
                 {(
                   [
@@ -779,7 +810,6 @@ export default function App() {
                     ['rivers', '水系湖泽'],
                     ['mountains', '山脉标注'],
                     ['contours', '400m 等高线'],
-                    ['hexGrid', '三国志六边格'],
                   ] as [keyof LayerVisibility, string][]
                 ).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-1.5 cursor-pointer select-none">
@@ -916,10 +946,14 @@ export default function App() {
 
       {activeTab === 'industry' && (
         <IndustryReferenceView
-          onTryMode={(mode, hexGrid) => {
+          onTryMode={(mode, geoRegions) => {
             setRenderMode(mode);
-            if (typeof hexGrid === 'boolean') {
-              setLayers((l) => ({ ...l, hexGrid }));
+            if (typeof geoRegions === 'boolean') {
+              setLayers((l) => ({
+                ...l,
+                geoRegions,
+                voronoiFill: geoRegions ? false : l.voronoiFill,
+              }));
             }
             setActiveTab('map');
           }}

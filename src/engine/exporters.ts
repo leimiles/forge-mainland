@@ -1,4 +1,10 @@
-import { CHINA_BOUNDS, ERA_METADATA, FACTIONS } from '../data/warringStatesData';
+import {
+  CHINA_BOUNDS,
+  ERA_METADATA,
+  FACTIONS,
+  GEO_REGIONS,
+  getSettlementGeoRegionId,
+} from '../data/warringStatesData';
 import {
   Chokepoint,
   DEMGrid,
@@ -48,6 +54,8 @@ export function buildMasterGeoJSON(
         tier: s.tier,
         faction_active: s.factionByEra[era],
         faction_history: s.factionByEra,
+        geo_region_id: getSettlementGeoRegionId(s),
+        geo_region_name: GEO_REGIONS[getSettlementGeoRegionId(s)].name,
         voronoi_weight: s.voronoiWeight,
         base_arable: s.baseArable,
         game_pos: toGamePos(s.lon, s.lat),
@@ -123,6 +131,8 @@ export function buildMasterGeoJSON(
         settlement_id: s.id,
         settlement_name: s.name,
         faction_active: s.factionByEra[era],
+        geo_region_id: getSettlementGeoRegionId(s),
+        geo_region_name: GEO_REGIONS[getSettlementGeoRegionId(s)].name,
         generation_method: config.mode,
         area_km2_approx: stats?.areaKm2Approx ?? 0,
         avg_elevation_m: stats?.avgElevationM ?? 0,
