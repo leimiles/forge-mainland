@@ -14,19 +14,19 @@ import { gridToLonLat, lonLatToGrid } from './demGenerator';
 
 // Fast typed binary min-heap for multi-source Dijkstra on 45k grid cells
 class MinHeap {
-  private keys: Float32Array;
+  private keys: Float64Array;
   private vals: Int32Array;
   public size = 0;
 
   constructor(capacity: number) {
-    this.keys = new Float32Array(capacity);
+    this.keys = new Float64Array(capacity);
     this.vals = new Int32Array(capacity);
   }
 
   push(key: number, val: number) {
     if (this.size >= this.keys.length) {
       const nextCap = this.keys.length * 2;
-      const nk = new Float32Array(nextCap);
+      const nk = new Float64Array(nextCap);
       const nv = new Int32Array(nextCap);
       nk.set(this.keys);
       nv.set(this.vals);
@@ -478,7 +478,7 @@ function findTerrainSegmentAStar(
   const startIdx = sy * width + sx;
   const endIdx = ey * width + ex;
 
-  const gScore = new Float32Array(total);
+  const gScore = new Float64Array(total);
   gScore.fill(Infinity);
   const parent = new Int32Array(total);
   parent.fill(-1);
@@ -669,7 +669,8 @@ export function computeRouteMetrics(
   pathCoords?: [number, number][]
 ): {
   distanceKm: number;
-  travelCost: number;
+  traversalIndex: number;
+  effectiveCostKm: number;
   maxElevationM: number;
   maxSegmentCost: number;
   crossesMountain: boolean;
@@ -681,7 +682,8 @@ export function computeRouteMetrics(
   if (!a || !b) {
     return {
       distanceKm: 0,
-      travelCost: 0,
+      traversalIndex: 1,
+      effectiveCostKm: 0,
       maxElevationM: 0,
       maxSegmentCost: 1,
       crossesMountain: false,
@@ -748,12 +750,13 @@ export function computeRouteMetrics(
   }
 
   const denom = Math.max(1e-3, totalDistKm);
-  // Approximate ancient army marching days (~28 km/day on flat plains)
-  const travelDays = weightedCostKm / 28;
+  // Distance-weighted mean terrain resistance factor (1.00x = flat plain, <1.0x = waterway, >2.0x = rugged mountain)
+  const traversalIndex = weightedCostKm / denom;
 
   return {
     distanceKm: Math.round(totalDistKm),
-    travelCost: Number(travelDays.toFixed(1)),
+    traversalIndex: Number(traversalIndex.toFixed(2)),
+    effectiveCostKm: Math.round(weightedCostKm),
     maxElevationM: Math.round(maxElev),
     maxSegmentCost: Number(maxSegCost.toFixed(1)),
     crossesMountain: mtnHits >= 2 || maxElev > 1150,
@@ -830,7 +833,11 @@ export function computeVoronoiTerritories(
       }
     } else {
       // Industry-standard Multi-Source Dijkstra Cost-Weighted Voronoi
+      // Uses Float64 distances + strict settled mask to guarantee O(N log N) and zero Float32 tie-loops
       const heap = new MinHeap(total * 2);
+      const dist64 = new Float64Array(total);
+      dist64.fill(Infinity);
+      const settled = new Uint8Array(total);
       const seedWeights = new Float32Array(settlements.length);
 
       for (let s = 0; s < settlements.length; s++) {
@@ -841,7 +848,7 @@ export function computeVoronoiTerritories(
         const sy = Math.max(0, Math.min(height - 1, Math.round(gy)));
         const sIdx = sy * width + sx;
         if (isLand[sIdx]) {
-          distanceCost[sIdx] = 0;
+          dist64[sIdx] = 0;
           ownerIndex[sIdx] = s;
           heap.push(0, sIdx);
         } else {
@@ -854,7 +861,7 @@ export function computeVoronoiTerritories(
                 const ny = sy + dy;
                 if (nx >= 0 && nx < width && ny >= 0 && ny < height && isLand[ny * width + nx]) {
                   const nIdx = ny * width + nx;
-                  distanceCost[nIdx] = 0;
+                  dist64[nIdx] = 0;
                   ownerIndex[nIdx] = s;
                   heap.push(0, nIdx);
                   snapped = true;
@@ -872,7 +879,8 @@ export function computeVoronoiTerritories(
 
       while (heap.size > 0) {
         const { key: curDist, val: curIdx } = heap.pop();
-        if (curDist > distanceCost[curIdx]) continue;
+        if (settled[curIdx]) continue;
+        settled[curIdx] = 1;
 
         const owner = ownerIndex[curIdx];
         const invWeight = 1.0 / seedWeights[owner];
@@ -884,16 +892,20 @@ export function computeVoronoiTerritories(
           const ny = cy + nDy[k];
           if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
           const nIdx = ny * width + nx;
-          if (!isLand[nIdx]) continue;
+          if (!isLand[nIdx] || settled[nIdx]) continue;
 
           const edgeCost = ((costField[curIdx] + costField[nIdx]) * 0.5) * stepLen[k] * invWeight;
           const nextDist = curDist + edgeCost;
-          if (nextDist < distanceCost[nIdx]) {
-            distanceCost[nIdx] = nextDist;
+          if (nextDist < dist64[nIdx]) {
+            dist64[nIdx] = nextDist;
             ownerIndex[nIdx] = owner;
             heap.push(nextDist, nIdx);
           }
         }
+      }
+
+      for (let i = 0; i < total; i++) {
+        distanceCost[i] = dist64[i];
       }
     }
   }

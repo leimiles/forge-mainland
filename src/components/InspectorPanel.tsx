@@ -348,22 +348,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               className="w-full"
             />
           </label>
-
-          <label className="flex flex-col gap-1.5">
-            <div className="flex justify-between">
-              <span className="text-[#8B9BB0]">基础农垦潜力</span>
-              <span className="font-mono text-[#CBD5E1] tabular-nums">{st.baseArable}</span>
-            </div>
-            <input
-              type="range"
-              min={20}
-              max={100}
-              step={1}
-              value={st.baseArable}
-              onChange={(e) => onUpdateSettlement(st.id, { baseArable: Number(e.target.value) })}
-              className="w-full"
-            />
-          </label>
         </div>
 
         {/* DEM Derived Territory Composition */}
@@ -570,24 +554,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
 
-          <label className="flex flex-col gap-1.5 pt-1">
-            <div className="flex justify-between">
-              <span className="text-[#8B9BB0]">守军地形防御倍率</span>
-              <span className="font-mono text-[#E5A93B] tabular-nums">
-                {cp.defenseBonus.toFixed(1)}×
-              </span>
-            </div>
-            <input
-              type="range"
-              min={1.2}
-              max={3.5}
-              step={0.1}
-              value={cp.defenseBonus}
-              onChange={(e) => onUpdateChokepoint(cp.id, { defenseBonus: Number(e.target.value) })}
-              className="w-full"
-            />
-          </label>
-
           <label className="flex flex-col gap-1">
             <span className="text-[#8B9BB0]">锁控的战略通道</span>
             <select
@@ -707,8 +673,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div className="text-sm text-[#E6EDF3] mt-0.5">{metrics.distanceKm} km</div>
         </div>
         <div>
-          <div className="text-[#64748B] font-sans">预估行军日数</div>
-          <div className="text-sm text-[#E5A93B] mt-0.5">{metrics.travelCost} 日</div>
+          <div className="text-[#64748B] font-sans">地形通行指数</div>
+          <div className="text-sm text-[#E5A93B] mt-0.5">{metrics.traversalIndex.toFixed(2)}×</div>
         </div>
         <div>
           <div className="text-[#64748B] font-sans">沿途最高海拔</div>

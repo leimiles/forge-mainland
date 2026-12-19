@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   GitBranch,
@@ -178,16 +178,18 @@ export default function App() {
     [rawDemRaster, config.usePaleoGeography]
   );
 
+  const deferredConfig = useDeferredValue(config);
+
   // Real-time Cost-Weighted / Euclidean Voronoi computation
   const voronoi = useMemo(
-    () => computeVoronoiTerritories(dem, settlements, routes, config),
-    [dem, settlements, routes, config]
+    () => computeVoronoiTerritories(dem, settlements, routes, deferredConfig),
+    [dem, settlements, routes, deferredConfig]
   );
 
   // Real terrain-following least-cost geographic paths for every strategic route (A* on SRTM DEM)
   const routePaths = useMemo(
-    () => computeAllRoutePaths(routes, settlements, chokepoints, dem, config),
-    [routes, settlements, chokepoints, dem, config]
+    () => computeAllRoutePaths(routes, settlements, chokepoints, dem, deferredConfig),
+    [routes, settlements, chokepoints, dem, deferredConfig]
   );
 
   // Handlers
@@ -227,7 +229,6 @@ export default function App() {
       lat: Number(lat.toFixed(3)),
       tier: 'town',
       voronoiWeight: 1.0,
-      baseArable: 70,
       factionByEra: {
         fenghuo_zhuhou: 'zhou',
         sanjia_fenjin: 'zhou',
@@ -280,7 +281,6 @@ export default function App() {
       kind: 'mountain_pass',
       lon: Number(lon.toFixed(3)),
       lat: Number(lat.toFixed(3)),
-      defenseBonus: 2.2,
     };
     setChokepoints((prev) => [...prev, newPass]);
     setSelected({ kind: 'chokepoint', id });
@@ -470,7 +470,6 @@ export default function App() {
             lat: Number(lat),
             tier: f.properties.tier || 'town',
             voronoiWeight: Number(f.properties.voronoi_weight || 1.0),
-            baseArable: Number(f.properties.base_arable || 70),
             factionByEra:
               f.properties.faction_history && 'fenghuo_zhuhou' in f.properties.faction_history
                 ? f.properties.faction_history
@@ -494,7 +493,6 @@ export default function App() {
             kind: f.properties.kind || 'mountain_pass',
             lon: Number(lon),
             lat: Number(lat),
-            defenseBonus: Number(f.properties.defense_bonus || 2.0),
             controlsRouteId: f.properties.controls_route_id || undefined,
             note: f.properties.note || '',
           });
@@ -808,16 +806,16 @@ export default function App() {
               </label>
             </div>
 
-            {/* Map Render Mode (Industry Views) */}
+            {/* Base Map Mode (Mutually Exclusive Pixel Base) */}
             <div className="border-t border-[#202B3A] pt-4">
-              <div className="text-xs font-medium text-[#94A3B8] mb-2">行业视图模式</div>
+              <div className="text-xs font-medium text-[#94A3B8] mb-2">底图模式</div>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    ['hybrid', '地形 + 疆域'],
-                    ['dem', '纯 DEM 高程'],
-                    ['cost', '通行代价热图'],
-                    ['province_id', 'P社 ID 位图'],
+                    ['hybrid', '彩色地貌'],
+                    ['dem', '纯高程地貌'],
+                    ['cost', '通行热图'],
+                    ['province_id', '省份 ID 图'],
                   ] as [MapRenderMode, string][]
                 ).map(([m, label]) => (
                   <button
@@ -836,10 +834,10 @@ export default function App() {
               </div>
             </div>
 
-            {/* GIS Layer Visibility Toggles */}
+            {/* Overlay Layers (Drawn Above Base Map) */}
             <div className="border-t border-[#202B3A] pt-4">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-[#94A3B8]">图层控制</span>
+                <span className="text-xs font-medium text-[#94A3B8]">叠加图层</span>
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
@@ -859,7 +857,7 @@ export default function App() {
                     }
                     className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
                   >
-                    纯地形
+                    仅看底图
                   </button>
                   <span className="text-[#334155]">·</span>
                   <button
@@ -867,7 +865,7 @@ export default function App() {
                     onClick={() => setLayers(DEFAULT_LAYERS)}
                     className="text-[#8B9BB0] hover:text-[#F5D38E] transition-colors cursor-pointer"
                   >
-                    默认
+                    恢复默认
                   </button>
                 </div>
               </div>
@@ -887,9 +885,19 @@ export default function App() {
                   />
                   <span className="text-[11px] truncate">城池与辖区</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                <label
+                  title={
+                    renderMode !== 'hybrid' ? '仅在「彩色地貌」底图模式下叠加填色' : undefined
+                  }
+                  className={`flex items-center gap-1.5 select-none ${
+                    renderMode === 'hybrid'
+                      ? 'cursor-pointer'
+                      : 'opacity-40 cursor-not-allowed'
+                  }`}
+                >
                   <input
                     type="checkbox"
+                    disabled={renderMode !== 'hybrid'}
                     checked={layers.voronoiFill}
                     onChange={(e) =>
                       setLayers((l) => ({
@@ -900,11 +908,21 @@ export default function App() {
                     }
                     className="w-3.5 h-3.5 accent-[#D99B26]"
                   />
-                  <span className="text-[11px] truncate">势力与国界</span>
+                  <span className="text-[11px] truncate">势力填色</span>
                 </label>
-                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                <label
+                  title={
+                    renderMode !== 'hybrid' ? '仅在「彩色地貌」底图模式下叠加填色' : undefined
+                  }
+                  className={`flex items-center gap-1.5 select-none ${
+                    renderMode === 'hybrid'
+                      ? 'cursor-pointer'
+                      : 'opacity-40 cursor-not-allowed'
+                  }`}
+                >
                   <input
                     type="checkbox"
+                    disabled={renderMode !== 'hybrid'}
                     checked={layers.geoRegions}
                     onChange={(e) =>
                       setLayers((l) => ({
@@ -919,16 +937,23 @@ export default function App() {
                 </label>
                 {(
                   [
-                    ['chokepoints', '关隘津渡'],
-                    ['routes', '邻接道路'],
-                    ['rivers', '水系湖泽'],
-                    ['mountains', '山脉标注'],
-                    ['contours', '400m 等高线'],
-                  ] as [keyof LayerVisibility, string][]
-                ).map(([key, label]) => (
-                  <label key={key} className="flex items-center gap-1.5 cursor-pointer select-none">
+                    ['chokepoints', '关隘津渡', true],
+                    ['routes', '水陆通道', true],
+                    ['rivers', '水系湖泽', true],
+                    ['mountains', '山脉标注', true],
+                    ['contours', '400m 等高线', renderMode === 'hybrid' || renderMode === 'dem'],
+                  ] as [keyof LayerVisibility, string, boolean][]
+                ).map(([key, label, enabled]) => (
+                  <label
+                    key={key}
+                    title={!enabled ? '仅在「彩色地貌 / 纯高程地貌」底图模式下生效' : undefined}
+                    className={`flex items-center gap-1.5 select-none ${
+                      enabled ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
+                    }`}
+                  >
                     <input
                       type="checkbox"
+                      disabled={!enabled}
                       checked={layers[key]}
                       onChange={(e) => setLayers((l) => ({ ...l, [key]: e.target.checked }))}
                       className="w-3.5 h-3.5 accent-[#D99B26]"
@@ -937,6 +962,11 @@ export default function App() {
                   </label>
                 ))}
               </div>
+              {renderMode !== 'hybrid' && (
+                <p className="mt-2 text-[11px] text-[#7D8FA6] leading-relaxed">
+                  当前底图模式下，势力填色与地理区块填色已自动暂停；切回「彩色地貌」即可恢复叠加。
+                </p>
+              )}
             </div>
 
             {/* Reset Action */}

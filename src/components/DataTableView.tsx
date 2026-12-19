@@ -235,7 +235,6 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   <th className="py-2.5 px-3 font-medium">今地考据</th>
                   <th className="py-2.5 px-3 font-medium text-right">经纬度</th>
                   <th className="py-2.5 px-3 font-medium text-right">海拔</th>
-                  <th className="py-2.5 px-3 font-medium text-right">守军防御倍率</th>
                   <th className="py-2.5 px-3 font-medium">锁控通道</th>
                   <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
                 </tr>
@@ -268,9 +267,6 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
                         {elev} m
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#E5A93B]">
-                        {cp.defenseBonus.toFixed(1)}×
-                      </td>
                       <td className="py-2.5 px-3 text-[#CBD5E1]">{routeLabel}</td>
                       <td className="py-2.5 px-3.5 text-right">
                         <span className="inline-flex items-center gap-1 text-[#D99B26]">
@@ -294,7 +290,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   <th className="py-2.5 px-3 font-medium">类型 / 依据</th>
                   <th className="py-2.5 px-3 font-medium">途经关隘</th>
                   <th className="py-2.5 px-3 font-medium text-right">测地距离</th>
-                  <th className="py-2.5 px-3 font-medium text-right">预估行军</th>
+                  <th className="py-2.5 px-3 font-medium text-right">通行指数</th>
                   <th className="py-2.5 px-3 font-medium text-right">最高海拔</th>
                   <th className="py-2.5 px-3 font-medium">考据备注</th>
                   <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
@@ -346,7 +342,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                         {m.distanceKm} km
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                        {m.travelCost} 日
+                        {m.traversalIndex.toFixed(2)}×
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
                         {m.maxElevationM} m

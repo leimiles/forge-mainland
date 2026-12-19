@@ -1536,9 +1536,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               return (
                 <g
                   key={route.id}
-                  onClick={(e) => {
+                  onPointerDown={(e) => {
+                    if (
+                      e.button !== 0 ||
+                      toolMode === 'add_settlement' ||
+                      toolMode === 'add_chokepoint'
+                    ) {
+                      return;
+                    }
                     e.stopPropagation();
                     onSelect({ kind: 'route', id: route.id });
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
                   }}
                   onPointerEnter={() => setHoveredRouteId(route.id)}
                   onPointerLeave={() =>
@@ -1552,7 +1562,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     d={rData.fullD}
                     fill="none"
                     stroke="transparent"
-                    strokeWidth={11 / Math.sqrt(zoom)}
+                    strokeWidth={14 / Math.sqrt(zoom)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                   {/* Luminous selection/hover halo behind casing so selection never obscures the heat gradient */}
                   {(isSelectedRoute || hoveredRouteId === route.id) && (
@@ -2139,7 +2151,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       </div>
 
       {/* Bottom-right Zoom & View Controls */}
-      <div className="absolute bottom-3 right-3 flex items-center gap-1 p-1 bg-[#0D141C]/92 border border-[#243040] rounded-md">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute bottom-3 right-3 flex items-center gap-1 p-1 bg-[#0D141C]/92 border border-[#243040] rounded-md"
+      >
         <button
           type="button"
           onClick={() => adjustZoom(1.25)}

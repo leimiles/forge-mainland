@@ -80,7 +80,6 @@ export interface Settlement {
   lat: number;
   tier: SettlementTier;
   voronoiWeight: number;
-  baseArable: number;
   factionByEra: Record<EraId, FactionId>;
   geoRegionId?: GeoRegionId;
   provinceRgb: [number, number, number];
@@ -94,7 +93,6 @@ export interface Chokepoint {
   kind: ChokepointKind;
   lon: number;
   lat: number;
-  defenseBonus: number;
   controlsRouteId?: string;
   note?: string;
 }
