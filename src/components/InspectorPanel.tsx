@@ -1,5 +1,5 @@
-import React from 'react';
-import { Compass, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp, Compass, Trash2, X } from 'lucide-react';
 import {
   FACTION_LIFESPAN_NOTES,
   GEO_REGION_DETAILS,
@@ -102,6 +102,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onJumpCamera,
 }) => {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
+
+  // Faction inspector collapsible sections (all collapsed by default)
+  const [factionEventsOpen, setFactionEventsOpen] = useState(false);
+  const [factionCitiesOpen, setFactionCitiesOpen] = useState(false);
+  const [factionNeighborsOpen, setFactionNeighborsOpen] = useState(false);
+
+  const selectedKey = selected ? `${selected.kind}:${selected.id}` : 'none';
+  useEffect(() => {
+    setFactionEventsOpen(false);
+    setFactionCitiesOpen(false);
+    setFactionNeighborsOpen(false);
+  }, [selectedKey, era]);
 
   // Empty selection: Dataset overview & Historical Geography Bookmarks
   if (!selected) {
@@ -322,17 +334,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             <p className="text-[#CBD5E1] leading-relaxed">{profile.summary}</p>
+            <div className="text-[10px] text-[#64748B]">考据：{profile.sources}</div>
 
-            <div className="flex flex-col gap-1.5 pt-1">
-              <div className="text-[11px] font-medium text-[#8B9BB0]">当期标志史事</div>
-              <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
-                {profile.keyEvents.map((ev, i) => (
-                  <div key={i} className="py-1.5 text-[11px] text-[#94A3B8] leading-relaxed">
-                    {ev}
-                  </div>
-                ))}
-              </div>
-              <div className="text-[10px] text-[#64748B] pt-0.5">考据：{profile.sources}</div>
+            <div className="border-t border-[#1D2736] pt-2.5 flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFactionEventsOpen((v) => !v)}
+                className="w-full flex items-center justify-between py-0.5 text-xs font-medium text-[#94A3B8] hover:text-[#E6EDF3] transition-colors cursor-pointer"
+              >
+                <span>
+                  当期标志史事
+                  <span className="font-mono tabular-nums text-[11px] text-[#64748B] ml-1.5">
+                    ({profile.keyEvents.length})
+                  </span>
+                </span>
+                {factionEventsOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#7D8FA6]" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#7D8FA6]" />
+                )}
+              </button>
+              {factionEventsOpen && (
+                <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+                  {profile.keyEvents.map((ev, i) => (
+                    <div key={i} className="py-1.5 text-[11px] text-[#94A3B8] leading-relaxed">
+                      {ev}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -418,78 +448,109 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           )}
         </div>
 
-        {/* Controlled Settlements */}
-        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
-          <div className="text-xs font-medium text-[#94A3B8]">
-            本时期所辖城池 ({memberSettlements.length})
-          </div>
-          {memberSettlements.length === 0 ? (
-            <div className="text-[11px] text-[#64748B]">当前剧本切片中该势力无在图城池。</div>
-          ) : (
-            <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
-              {memberSettlements.map((s) => {
-                const stStats = voronoi.statsById[s.id];
-                const rid = getSettlementGeoRegionId(s);
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      onSelect({ kind: 'settlement', id: s.id });
-                      onJumpCamera(s.lon, s.lat, 1.8);
-                    }}
-                    className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
-                  >
-                    <div className="min-w-0">
-                      <span className="text-[#E6EDF3] font-medium">{s.name}</span>
-                      <span className="text-[10px] text-[#7D8FA6] ml-1.5">
-                        {TIER_LABELS[s.tier]} · {GEO_REGIONS[rid].name}
+        {/* Controlled Settlements (Collapsible, default collapsed) */}
+        <div className="border-t border-[#202B3A] pt-3.5 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => setFactionCitiesOpen((v) => !v)}
+            className="w-full flex items-center justify-between py-0.5 text-xs font-medium text-[#94A3B8] hover:text-[#E6EDF3] transition-colors cursor-pointer"
+          >
+            <span>
+              本时期所辖城池
+              <span className="font-mono tabular-nums text-[11px] text-[#64748B] ml-1.5">
+                ({memberSettlements.length})
+              </span>
+            </span>
+            {factionCitiesOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[#7D8FA6]" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[#7D8FA6]" />
+            )}
+          </button>
+          {factionCitiesOpen &&
+            (memberSettlements.length === 0 ? (
+              <div className="text-[11px] text-[#64748B]">当前剧本切片中该势力无在图城池。</div>
+            ) : (
+              <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+                {memberSettlements.map((s) => {
+                  const stStats = voronoi.statsById[s.id];
+                  const rid = getSettlementGeoRegionId(s);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        onSelect({ kind: 'settlement', id: s.id });
+                        onJumpCamera(s.lon, s.lat, 1.8);
+                      }}
+                      className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                        <span className="text-[10px] text-[#7D8FA6] ml-1.5">
+                          {TIER_LABELS[s.tier]} · {GEO_REGIONS[rid].name}
+                        </span>
+                      </div>
+                      <span className="font-mono tabular-nums text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                        {stStats ? `${stStats.areaKm2Approx.toLocaleString()} km²` : ''}
                       </span>
-                    </div>
-                    <span className="font-mono tabular-nums text-[11px] text-[#8B9BB0] shrink-0 ml-2">
-                      {stStats ? `${stStats.areaKm2Approx.toLocaleString()} km²` : ''}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
         </div>
 
-        {/* Neighboring Factions */}
+        {/* Neighboring Factions (Collapsible, default collapsed) */}
         {sortedNeighbors.length > 0 && (
-          <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
-            <div className="text-xs font-medium text-[#94A3B8]">
-              接壤邻国 ({sortedNeighbors.length})
-            </div>
-            <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
-              {sortedNeighbors.map(([nfid, info]) => {
-                const nf = FACTIONS[nfid];
-                return (
-                  <button
-                    key={nfid}
-                    type="button"
-                    onClick={() => onSelect({ kind: 'faction', id: nfid })}
-                    className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
-                  >
-                    <span className="flex items-center gap-2 text-[#E6EDF3]">
-                      <span
-                        className="w-2 h-2 rounded-xs shrink-0"
-                        style={{ backgroundColor: nf.strokeColor }}
-                      />
-                      <span>{nf.name}</span>
-                    </span>
-                    <span className="text-[11px] text-[#7D8FA6]">
-                      {info.hasMountainBarrier
-                        ? '山脉阻隔'
-                        : info.hasRiverBarrier
-                          ? '河泽分界'
-                          : '平原接壤'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="border-t border-[#202B3A] pt-3.5 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => setFactionNeighborsOpen((v) => !v)}
+              className="w-full flex items-center justify-between py-0.5 text-xs font-medium text-[#94A3B8] hover:text-[#E6EDF3] transition-colors cursor-pointer"
+            >
+              <span>
+                接壤邻国
+                <span className="font-mono tabular-nums text-[11px] text-[#64748B] ml-1.5">
+                  ({sortedNeighbors.length})
+                </span>
+              </span>
+              {factionNeighborsOpen ? (
+                <ChevronUp className="w-3.5 h-3.5 text-[#7D8FA6]" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-[#7D8FA6]" />
+              )}
+            </button>
+            {factionNeighborsOpen && (
+              <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+                {sortedNeighbors.map(([nfid, info]) => {
+                  const nf = FACTIONS[nfid];
+                  return (
+                    <button
+                      key={nfid}
+                      type="button"
+                      onClick={() => onSelect({ kind: 'faction', id: nfid })}
+                      className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2 text-[#E6EDF3]">
+                        <span
+                          className="w-2 h-2 rounded-xs shrink-0"
+                          style={{ backgroundColor: nf.strokeColor }}
+                        />
+                        <span>{nf.name}</span>
+                      </span>
+                      <span className="text-[11px] text-[#7D8FA6]">
+                        {info.hasMountainBarrier
+                          ? '山脉阻隔'
+                          : info.hasRiverBarrier
+                            ? '河泽分界'
+                            : '平原接壤'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </aside>
