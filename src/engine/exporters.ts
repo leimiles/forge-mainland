@@ -29,10 +29,13 @@ import {
 } from '../types/mapTypes';
 import { sampleElevationAt } from './demGenerator';
 import {
+  computeAllRoutePaths,
   computeRouteMetrics,
   computeRoutePath,
   costToTrafficRgb,
   evaluateLandTraversalCost,
+  getFordsLockingWaterway,
+  getLockedWaterwaysForFord,
   sampleHDTraversalCostAt,
 } from './voronoiEngine';
 
@@ -371,6 +374,7 @@ export function buildMasterGeoJSON(
       },
       properties: {
         feature_type: 'settlement',
+        scale_level: s.scaleLevel ?? 1,
         name: s.name,
         modern_ref: s.modernRef,
         tier: s.tier,
@@ -387,8 +391,14 @@ export function buildMasterGeoJSON(
     };
   });
 
+  const allRoutePaths = computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
+
   const chokepointFeatures = chokepoints.map((c) => {
     const elev = sampleElevationAt(dem, c.lon, c.lat);
+    const isFord = c.kind === 'river_ford';
+    const lockedWaterwayIds = isFord
+      ? getLockedWaterwaysForFord(c, routes, allRoutePaths).map((r) => r.id)
+      : [];
     return {
       type: 'Feature',
       id: c.id,
@@ -398,10 +408,13 @@ export function buildMasterGeoJSON(
       },
       properties: {
         feature_type: 'chokepoint',
+        scale_level: c.scaleLevel ?? 1,
+        tier: c.tier ?? 'medium',
         kind: c.kind,
         name: c.name,
         modern_ref: c.modernRef,
-        controls_route_id: c.controlsRouteId || null,
+        controls_route_id: isFord ? null : c.controlsRouteId || null,
+        locked_waterways: lockedWaterwayIds,
         game_pos: toGamePos(c.lon, c.lat),
         note: c.note || '',
       },
@@ -411,9 +424,14 @@ export function buildMasterGeoJSON(
   const routeFeatures = routes
     .filter((r) => settlementsById[r.from] && settlementsById[r.to])
     .map((r) => {
-      const pathCoords = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+      const pathCoords =
+        allRoutePaths[r.id] || computeRoutePath(r, settlementsById, chokepointsById, dem, config);
       const metrics = computeRouteMetrics(r, settlementsById, dem, config, pathCoords);
       const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
+      const viaChokepoints =
+        r.routeType === 'river_way'
+          ? getFordsLockingWaterway(r.id, chokepoints, allRoutePaths).map((cp) => cp.id)
+          : r.chokepointIds;
 
       return {
         type: 'Feature',
@@ -424,13 +442,14 @@ export function buildMasterGeoJSON(
         },
         properties: {
           feature_type: 'route',
+          scale_level: r.scaleLevel ?? 1,
           name: getRouteDisplayName(r, settlementsById),
           name_source: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
           to: r.to,
           route_type: r.routeType,
-          via_chokepoints: r.chokepointIds,
+          via_chokepoints: viaChokepoints,
           distance_km: metrics.distanceKm,
           traversal_index: metrics.traversalIndex,
           effective_cost_km: metrics.effectiveCostKm,
@@ -458,6 +477,7 @@ export function buildMasterGeoJSON(
       },
       properties: {
         feature_type: 'territory',
+        scale_level: s.scaleLevel ?? 1,
         settlement_id: s.id,
         settlement_name: s.name,
         faction_active: s.factionByEra[era],
@@ -585,7 +605,7 @@ export function buildParadoxFormat(
 ): { definitionCsv: string; adjacenciesCsv: string } {
   const idToNum = new Map<string, number>();
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
-  const defLines = ['province;red;green;blue;name;x;faction_era;geo_region;terrain_primary'];
+  const defLines = ['province;red;green;blue;name;x;faction_era;geo_region;terrain_primary;scale_level'];
 
   settlements.forEach((s, idx) => {
     const pid = idx + 1;
@@ -601,12 +621,12 @@ export function buildParadoxFormat(
     const regionId = getSettlementGeoRegionId(s);
     const [r, g, b] = s.provinceRgb;
     defLines.push(
-      `${pid};${r};${g};${b};${sanitizeCsvField(s.name)};x;${FACTIONS[s.factionByEra[era]].id};${regionId};${primaryTerrain}`
+      `${pid};${r};${g};${b};${sanitizeCsvField(s.name)};x;${FACTIONS[s.factionByEra[era]].id};${regionId};${primaryTerrain};${s.scaleLevel ?? 1}`
     );
   });
 
   const cpById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
-  const adjLines = ['From;To;Type;Channel;RouteName;NameSource;Through;start_x;start_y;stop_x;stop_y;Comment'];
+  const adjLines = ['From;To;Type;Channel;RouteName;NameSource;ScaleLevel;Through;start_x;start_y;stop_x;stop_y;Comment'];
   for (const r of routes) {
     const fromPid = idToNum.get(r.from);
     const toPid = idToNum.get(r.to);
@@ -627,7 +647,7 @@ export function buildParadoxFormat(
       cp ? `${cp.name} | ${r.note || r.routeType}` : r.note || r.routeType
     );
     adjLines.push(
-      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${cp ? cp.id : -1};-1;-1;-1;-1;${comment}`
+      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${r.scaleLevel ?? 1};${cp ? cp.id : -1};-1;-1;-1;-1;${comment}`
     );
   }
 
@@ -653,6 +673,7 @@ export function buildEngineRuntimeJSON(
 ) {
   const sMap = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+  const graphRoutePaths = computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
   const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
   const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
@@ -715,6 +736,7 @@ export function buildEngineRuntimeJSON(
       return {
         uid: idx + 1,
         id: s.id,
+        scaleLevel: s.scaleLevel ?? 1,
         name: s.name,
         tier: s.tier,
         owner: s.factionByEra[era],
@@ -733,22 +755,36 @@ export function buildEngineRuntimeJSON(
         })),
       };
     }),
-    chokepoints: chokepoints.map((c) => ({
-      id: c.id,
-      name: c.name,
-      kind: c.kind,
-      pos: toGamePos(c.lon, c.lat),
-      elevM: sampleElevationAt(dem, c.lon, c.lat),
-      locksEdge: c.controlsRouteId || null,
-    })),
+    chokepoints: chokepoints.map((c) => {
+      const isFord = c.kind === 'river_ford';
+      return {
+        id: c.id,
+        scaleLevel: c.scaleLevel ?? 1,
+        tier: c.tier ?? 'medium',
+        name: c.name,
+        kind: c.kind,
+        pos: toGamePos(c.lon, c.lat),
+        elevM: sampleElevationAt(dem, c.lon, c.lat),
+        locksEdge: isFord ? null : c.controlsRouteId || null,
+        locksWaterways: isFord
+          ? getLockedWaterwaysForFord(c, routes, graphRoutePaths).map((r) => r.id)
+          : [],
+      };
+    }),
     edges: routes
       .filter((r) => sMap[r.from] && sMap[r.to])
       .map((r) => {
-        const pathCoords = computeRoutePath(r, sMap, cpMap, dem, config);
+        const pathCoords =
+          graphRoutePaths[r.id] || computeRoutePath(r, sMap, cpMap, dem, config);
         const m = computeRouteMetrics(r, sMap, dem, config, pathCoords);
         const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
+        const edgeChokepoints =
+          r.routeType === 'river_way'
+            ? getFordsLockingWaterway(r.id, chokepoints, graphRoutePaths).map((cp) => cp.id)
+            : r.chokepointIds;
         return {
           id: r.id,
+          scaleLevel: r.scaleLevel ?? 1,
           name: getRouteDisplayName(r, sMap),
           nameSource: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
@@ -762,7 +798,7 @@ export function buildEngineRuntimeJSON(
           maxCost: m.maxSegmentCost,
           difficultyBreakdown: m.difficultyBreakdown,
           segmentCosts,
-          chokepoints: r.chokepointIds,
+          chokepoints: edgeChokepoints,
           pathGamePos: pathCoords.map(([lo, la]) => toGamePos(lo, la)),
         };
       }),
@@ -1053,3 +1089,4 @@ export function triggerDataUrlDownload(filename: string, dataUrl: string) {
   a.click();
   document.body.removeChild(a);
 }
+

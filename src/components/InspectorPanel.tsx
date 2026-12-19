@@ -15,11 +15,17 @@ import {
   HISTORICAL_BOOKMARKS,
 } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
-import { computeRouteMetrics } from '../engine/voronoiEngine';
+import { getTierCameraFocusZoom } from '../engine/vectorOverlayRenderer';
+import {
+  computeRouteMetrics,
+  getFordsLockingWaterway,
+  getLockedWaterwaysForFord,
+} from '../engine/voronoiEngine';
 import {
   BorderType,
   Chokepoint,
   ChokepointKind,
+  ChokepointTier,
   DEMGrid,
   EraId,
   FactionId,
@@ -63,16 +69,34 @@ const BORDER_LABELS: Record<BorderType, string> = {
 };
 
 const TIER_LABELS: Record<SettlementTier, string> = {
-  imperial: '王都',
-  capital: '诸侯国都',
-  fortress: '战略重镇',
-  town: '郡县城邑',
+  mega: '巨型城市',
+  large: '大型城市',
+  medium: '中型城市',
+  small: '小型城市',
+};
+
+const TIER_LOD_HINTS: Record<SettlementTier, string> = {
+  mega: 'LOD 0 常显（100%+）',
+  large: 'LOD 0 常显（100%+）',
+  medium: '中段缩放渐显（135%–195%）',
+  small: '局部展开显现（225%–295%）',
 };
 
 const CHOKEPOINT_LABELS: Record<ChokepointKind, string> = {
-  mountain_pass: '山脉关隘',
-  river_ford: '大河津渡',
-  fortified_gate: '雄关城防',
+  mountain_pass: '关隘',
+  river_ford: '津渡',
+};
+
+const CHOKEPOINT_TIER_LABELS: Record<ChokepointTier, string> = {
+  large: '大型',
+  medium: '中型',
+  small: '小型',
+};
+
+const CHOKEPOINT_TIER_LOD_HINTS: Record<ChokepointTier, string> = {
+  large: 'LOD 0 常显（100%+）',
+  medium: '中段缩放渐显（135%–195%）',
+  small: '局部展开显现（225%–295%）',
 };
 
 const ROUTE_TYPE_LABELS: Record<RouteType, string> = {
@@ -216,10 +240,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       .filter((s) => s.factionByEra[era] === faction.id)
       .sort((a, b) => {
         const tierRank: Record<SettlementTier, number> = {
-          imperial: 0,
-          capital: 1,
-          fortress: 2,
-          town: 3,
+          mega: 0,
+          large: 1,
+          medium: 2,
+          small: 3,
         };
         return tierRank[a.tier] - tierRank[b.tier];
       });
@@ -481,7 +505,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       type="button"
                       onClick={() => {
                         onSelect({ kind: 'settlement', id: s.id });
-                        onJumpCamera(s.lon, s.lat, 1.8);
+                        onJumpCamera(s.lon, s.lat, getTierCameraFocusZoom(s.tier));
                       }}
                       className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
                     >
@@ -751,12 +775,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 type="button"
                 onClick={() => {
                   onSelect({ kind: 'settlement', id: s.id });
-                  onJumpCamera(s.lon, s.lat, 1.8);
+                  onJumpCamera(s.lon, s.lat, getTierCameraFocusZoom(s.tier));
                 }}
                 className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
               >
-                <span className="text-[#E6EDF3] font-medium">{s.name}</span>
-                <span className="text-[11px] text-[#8B9BB0]">
+                <div className="min-w-0">
+                  <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                  <span className="text-[10px] text-[#7D8FA6] ml-1.5">{TIER_LABELS[s.tier]}</span>
+                </div>
+                <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
                   {FACTIONS[s.factionByEra[era]].name} · {sampleElevationAt(dem, s.lon, s.lat)}m
                 </span>
               </button>
@@ -799,7 +826,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-[11px] text-[#8B9BB0]">
-              城池节点 · <span className="font-mono">{st.id}</span>
+              {TIER_LABELS[st.tier]} · <span className="font-mono">{st.id}</span>
             </div>
             <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{st.name}</h2>
           </div>
@@ -826,7 +853,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">城池等级</span>
+              <span className="text-[#8B9BB0]">城池规模</span>
               <select
                 value={st.tier}
                 onChange={(e) =>
@@ -841,6 +868,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 ))}
               </select>
             </label>
+          </div>
+          <div className="text-[11px] text-[#7D8FA6] -mt-1">
+            LOD 显示策略：{TIER_LOD_HINTS[st.tier]}
           </div>
 
           <label className="flex flex-col gap-1">
@@ -1084,20 +1114,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const cp = chokepoints.find((c) => c.id === selected.id);
     if (!cp) return null;
     const elev = sampleElevationAt(dem, cp.lon, cp.lat);
+    const cpTier: ChokepointTier = cp.tier ?? 'medium';
+    const isFord = cp.kind === 'river_ford';
+    const lockedWaterways = isFord ? getLockedWaterwaysForFord(cp, routes, routePaths) : [];
+    const landRoutes = routes.filter((r) => r.routeType !== 'river_way');
 
     return (
       <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-[11px] text-[#8B9BB0]">
-              关隘节点 · <span className="font-mono">{cp.id}</span>
+              {CHOKEPOINT_TIER_LABELS[cpTier]}
+              {isFord ? '津渡' : '关隘'} · <span className="font-mono">{cp.id}</span>
             </div>
             <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{cp.name}</h2>
           </div>
           <button
             type="button"
             onClick={() => onDeleteChokepoint(cp.id)}
-            title="删除关隘"
+            title={isFord ? '删除津渡' : '删除关隘'}
             className="p-1.5 text-[#7D8FA6] hover:text-[#F87171] hover:bg-[#1E293B] rounded transition-colors cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
@@ -1105,32 +1140,46 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
 
         <div className="flex flex-col gap-3 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">{isFord ? '津渡名称' : '关隘名称'}</span>
+            <input
+              type="text"
+              value={cp.name}
+              onChange={(e) => onUpdateChokepoint(cp.id, { name: e.target.value })}
+              className="px-2.5 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+            />
+          </label>
+
           <div className="grid grid-cols-2 gap-2.5">
+            <div className="flex flex-col gap-1">
+              <span className="text-[#8B9BB0]">节点性质</span>
+              <div className="px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1] flex items-center gap-1.5">
+                <span
+                  className="inline-block w-2 h-2 rotate-45 shrink-0"
+                  style={{ backgroundColor: isFord ? '#38BDF8' : '#E07A5F' }}
+                />
+                <span>{isFord ? '津渡（附着水道）' : '关隘（陆路卡口）'}</span>
+              </div>
+            </div>
             <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">关隘名称</span>
-              <input
-                type="text"
-                value={cp.name}
-                onChange={(e) => onUpdateChokepoint(cp.id, { name: e.target.value })}
-                className="px-2.5 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">类型</span>
+              <span className="text-[#8B9BB0]">规模等级</span>
               <select
-                value={cp.kind}
+                value={cpTier}
                 onChange={(e) =>
-                  onUpdateChokepoint(cp.id, { kind: e.target.value as ChokepointKind })
+                  onUpdateChokepoint(cp.id, { tier: e.target.value as ChokepointTier })
                 }
                 className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
               >
-                {Object.entries(CHOKEPOINT_LABELS).map(([k, label]) => (
+                {Object.entries(CHOKEPOINT_TIER_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>
                     {label}
                   </option>
                 ))}
               </select>
             </label>
+          </div>
+          <div className="text-[11px] text-[#7D8FA6] -mt-1">
+            LOD 显示策略：{CHOKEPOINT_TIER_LOD_HINTS[cpTier]}
           </div>
 
           <label className="flex flex-col gap-1">
@@ -1144,26 +1193,38 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </label>
 
           <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className="text-[#8B9BB0] font-sans">经度 °E</span>
-              <input
-                type="number"
-                step="0.05"
-                value={cp.lon}
-                onChange={(e) => onUpdateChokepoint(cp.id, { lon: Number(e.target.value) || cp.lon })}
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
+              {isFord ? (
+                <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
+                  {cp.lon.toFixed(3)}
+                </div>
+              ) : (
+                <input
+                  type="number"
+                  step="0.05"
+                  value={cp.lon}
+                  onChange={(e) => onUpdateChokepoint(cp.id, { lon: Number(e.target.value) || cp.lon })}
+                  className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+                />
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
               <span className="text-[#8B9BB0] font-sans">纬度 °N</span>
-              <input
-                type="number"
-                step="0.05"
-                value={cp.lat}
-                onChange={(e) => onUpdateChokepoint(cp.id, { lat: Number(e.target.value) || cp.lat })}
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-              />
-            </label>
+              {isFord ? (
+                <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
+                  {cp.lat.toFixed(3)}
+                </div>
+              ) : (
+                <input
+                  type="number"
+                  step="0.05"
+                  value={cp.lat}
+                  onChange={(e) => onUpdateChokepoint(cp.id, { lat: Number(e.target.value) || cp.lat })}
+                  className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+                />
+              )}
+            </div>
             <div className="flex flex-col gap-1">
               <span className="text-[#8B9BB0] font-sans">DEM 海拔</span>
               <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
@@ -1172,28 +1233,66 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[#8B9BB0]">锁控的战略通道</span>
-            <select
-              value={cp.controlsRouteId || ''}
-              onChange={(e) =>
-                onUpdateChokepoint(cp.id, { controlsRouteId: e.target.value || undefined })
-              }
-              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-            >
-              <option value="">未绑定通道</option>
-              {routes.map((r) => {
-                const a = settlementsById[r.from];
-                const b = settlementsById[r.to];
-                if (!a || !b) return null;
-                return (
-                  <option key={r.id} value={r.id}>
-                    {getRouteDisplayName(r, settlementsById)}（{a.name} ⇄ {b.name}）
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+          {isFord ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[11px] text-[#7D8FA6]">
+                津渡由水系决定，不可拖离水道，可在地图上沿水路航道滑动微调。
+              </div>
+              <span className="text-[#8B9BB0] mt-1">
+                自动锁控的水路航道（{lockedWaterways.length}）
+              </span>
+              {lockedWaterways.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {lockedWaterways.map((r) => {
+                    const a = settlementsById[r.from];
+                    const b = settlementsById[r.to];
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => onSelect({ kind: 'route', id: r.id })}
+                        className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                      >
+                        <span className="text-[#38BDF8] font-medium truncate">
+                          {getRouteDisplayName(r, settlementsById)}
+                        </span>
+                        <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                          {a?.name ?? ''} ⇄ {b?.name ?? ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="px-2.5 py-2 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+                  未贴合任何水路航道，可在地图上将其滑至水道曲线上。
+                </div>
+              )}
+            </div>
+          ) : (
+            <label className="flex flex-col gap-1">
+              <span className="text-[#8B9BB0]">锁控的陆路通道</span>
+              <select
+                value={cp.controlsRouteId || ''}
+                onChange={(e) =>
+                  onUpdateChokepoint(cp.id, { controlsRouteId: e.target.value || undefined })
+                }
+                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+              >
+                <option value="">未绑定陆路通道</option>
+                {landRoutes.map((r) => {
+                  const a = settlementsById[r.from];
+                  const b = settlementsById[r.to];
+                  if (!a || !b) return null;
+                  return (
+                    <option key={r.id} value={r.id}>
+                      {getRouteDisplayName(r, settlementsById)}（{a.name} ⇄ {b.name}）
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
         </div>
 
         {cp.note && (
@@ -1374,40 +1473,83 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </label>
         </div>
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[#8B9BB0]">道路类型</span>
-          <select
-            value={route.routeType}
-            onChange={(e) => onUpdateRoute(route.id, { routeType: e.target.value as RouteType })}
-            className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-          >
-            {Object.entries(ROUTE_TYPE_LABELS).map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {route.routeType === 'river_way' ? (
+          <div className="flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">通道类型</span>
+            <div className="px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#7DD3FC]">
+              水路航道（天然河道 / 人工运河）
+            </div>
+          </div>
+        ) : (
+          <label className="flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">陆路类型</span>
+            <select
+              value={route.routeType}
+              onChange={(e) => onUpdateRoute(route.id, { routeType: e.target.value as RouteType })}
+              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+            >
+              {Object.entries(ROUTE_TYPE_LABELS)
+                .filter(([k]) => k !== 'river_way')
+                .map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[#8B9BB0]">途经关隘卡口</span>
-          <select
-            value={route.chokepointIds[0] || ''}
-            onChange={(e) =>
-              onUpdateRoute(route.id, {
-                chokepointIds: e.target.value ? [e.target.value] : [],
-              })
-            }
-            className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-          >
-            <option value="">无阻隔关隘</option>
-            {chokepoints.map((cp) => (
-              <option key={cp.id} value={cp.id}>
-                {cp.name} ({CHOKEPOINT_LABELS[cp.kind]})
-              </option>
-            ))}
-          </select>
-        </label>
+        {route.routeType === 'river_way' ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[#8B9BB0]">锁控此水道的津渡（自动判定）</span>
+            {(() => {
+              const lockingFords = getFordsLockingWaterway(route.id, chokepoints, routePaths);
+              return lockingFords.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {lockingFords.map((cp) => (
+                    <button
+                      key={cp.id}
+                      type="button"
+                      onClick={() => onSelect({ kind: 'chokepoint', id: cp.id })}
+                      className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                    >
+                      <span className="text-[#38BDF8] font-medium">{cp.name}</span>
+                      <span className="text-[11px] text-[#8B9BB0]">
+                        {CHOKEPOINT_TIER_LABELS[cp.tier ?? 'medium']}津渡
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+                  沿线暂无津渡锁控（可在水道上直接点选放置津渡）
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
+          <label className="flex flex-col gap-1">
+            <span className="text-[#8B9BB0]">途经关隘卡口</span>
+            <select
+              value={route.chokepointIds[0] || ''}
+              onChange={(e) =>
+                onUpdateRoute(route.id, {
+                  chokepointIds: e.target.value ? [e.target.value] : [],
+                })
+              }
+              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+            >
+              <option value="">无阻隔关隘</option>
+              {chokepoints
+                .filter((cp) => cp.kind !== 'river_ford')
+                .map((cp) => (
+                  <option key={cp.id} value={cp.id}>
+                    {cp.name}（{CHOKEPOINT_LABELS[cp.kind]}）
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
 
         <label className="flex flex-col gap-1">
           <span className="text-[#8B9BB0]">地理备注</span>

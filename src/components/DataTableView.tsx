@@ -2,9 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { MapPin, Search } from 'lucide-react';
 import { ERA_ACTIVE_FACTIONS, FACTIONS, getRouteDisplayName } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
-import { computeRouteMetrics } from '../engine/voronoiEngine';
+import {
+  computeRouteMetrics,
+  getFordsLockingWaterway,
+  getLockedWaterwaysForFord,
+} from '../engine/voronoiEngine';
 import {
   Chokepoint,
+  ChokepointTier,
   DEMGrid,
   EraId,
   FactionId,
@@ -241,6 +246,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                 <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
                   <th className="py-2.5 px-3.5 font-medium">关隘 / 津渡</th>
                   <th className="py-2.5 px-3 font-medium">类型</th>
+                  <th className="py-2.5 px-3 font-medium">规模</th>
                   <th className="py-2.5 px-3 font-medium">今地考据</th>
                   <th className="py-2.5 px-3 font-medium text-right">经纬度</th>
                   <th className="py-2.5 px-3 font-medium text-right">海拔</th>
@@ -251,10 +257,28 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
               <tbody className="divide-y divide-[#1B2432]">
                 {filteredChokepoints.map((cp) => {
                   const elev = sampleElevationAt(dem, cp.lon, cp.lat);
-                  const boundRoute = routes.find((r) => r.id === cp.controlsRouteId);
-                  const routeLabel = boundRoute
-                    ? `${settlementsById[boundRoute.from]?.name ?? ''} ⇄ ${settlementsById[boundRoute.to]?.name ?? ''}`
-                    : '未绑定';
+                  const isFord = cp.kind === 'river_ford';
+                  let routeLabel = '未绑定';
+                  if (isFord) {
+                    const locked = getLockedWaterwaysForFord(cp, routes, routePaths);
+                    routeLabel =
+                      locked.length > 0
+                        ? locked.map((r) => getRouteDisplayName(r, settlementsById)).join('、')
+                        : '未贴合水道';
+                  } else {
+                    const boundRoute = routes.find((r) => r.id === cp.controlsRouteId);
+                    routeLabel = boundRoute
+                      ? `${getRouteDisplayName(boundRoute, settlementsById)}（${settlementsById[boundRoute.from]?.name ?? ''} ⇄ ${settlementsById[boundRoute.to]?.name ?? ''}）`
+                      : '未绑定';
+                  }
+                  const tier: ChokepointTier = cp.tier ?? 'medium';
+                  const tierLabel = tier === 'large' ? '大型' : tier === 'medium' ? '中型' : '小型';
+                  const tierColor =
+                    tier === 'large'
+                      ? 'text-[#F5D38E]'
+                      : tier === 'medium'
+                        ? 'text-[#CBD5E1]'
+                        : 'text-[#8B9BB0]';
                   return (
                     <tr
                       key={cp.id}
@@ -262,13 +286,10 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       className="hover:bg-[#172231] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">{cp.name}</td>
-                      <td className="py-2.5 px-3 text-[#94A3B8]">
-                        {cp.kind === 'mountain_pass'
-                          ? '山脉关隘'
-                          : cp.kind === 'river_ford'
-                            ? '大河津渡'
-                            : '雄关城防'}
+                      <td className={`py-2.5 px-3 ${isFord ? 'text-[#38BDF8]' : 'text-[#E07A5F]'}`}>
+                        {isFord ? '津渡' : '关隘'}
                       </td>
+                      <td className={`py-2.5 px-3 font-medium ${tierColor}`}>{tierLabel}</td>
                       <td className="py-2.5 px-3 text-[#94A3B8]">{cp.modernRef}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
                         {cp.lon.toFixed(2)}°E, {cp.lat.toFixed(2)}°N
@@ -311,10 +332,15 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   const b = settlementsById[r.to];
                   const m = computeRouteMetrics(r, settlementsById, dem, config, routePaths[r.id]);
                   const routeName = getRouteDisplayName(r, settlementsById);
-                  const cpNames = r.chokepointIds
-                    .map((cid) => chokepointsById[cid]?.name)
-                    .filter(Boolean)
-                    .join('、');
+                  const cpNames =
+                    r.routeType === 'river_way'
+                      ? getFordsLockingWaterway(r.id, chokepoints, routePaths)
+                          .map((cp) => cp.name)
+                          .join('、')
+                      : r.chokepointIds
+                          .map((cid) => chokepointsById[cid]?.name)
+                          .filter(Boolean)
+                          .join('、');
                   return (
                     <tr
                       key={r.id}

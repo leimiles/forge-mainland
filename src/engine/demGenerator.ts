@@ -1,8 +1,8 @@
 import { CHINA_BOUNDS, MARSH_ZONES, MOUNTAIN_RIDGES, RIVERS } from '../data/warringStatesData';
 import { DEMGrid, GeoBounds, LinearFeature } from '../types/mapTypes';
 
-export const DEM_WIDTH = 240;
-export const DEM_HEIGHT = 188;
+export const DEM_WIDTH = 300;
+export const DEM_HEIGHT = 236;
 
 // Simplified eastern China coastline polygon (counter-clockwise / closed) covering modern shore.
 // Anything west/inland of this coastal boundary inside our bounding box is land.
@@ -963,4 +963,5 @@ export function buildDEMFromRaster(
     },
   };
 }
+
 

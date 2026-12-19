@@ -38,9 +38,11 @@ export type GeoRegionId =
   | 'jiangnan'
   | 'xiangnan';
 
-export type SettlementTier = 'imperial' | 'capital' | 'fortress' | 'town';
+export type SettlementTier = 'mega' | 'large' | 'medium' | 'small';
 
-export type ChokepointKind = 'mountain_pass' | 'river_ford' | 'fortified_gate';
+export type ChokepointTier = 'large' | 'medium' | 'small';
+
+export type ChokepointKind = 'mountain_pass' | 'river_ford';
 
 export type RouteType = 'official_road' | 'mountain_trail' | 'river_way';
 
@@ -101,6 +103,7 @@ export interface Settlement {
   lon: number;
   lat: number;
   tier: SettlementTier;
+  scaleLevel?: 1 | 2;
   voronoiWeight: number;
   factionByEra: Record<EraId, FactionId>;
   provinceRgb: [number, number, number];
@@ -112,6 +115,8 @@ export interface Chokepoint {
   name: string;
   modernRef: string;
   kind: ChokepointKind;
+  tier: ChokepointTier;
+  scaleLevel?: 1 | 2;
   lon: number;
   lat: number;
   controlsRouteId?: string;
@@ -124,6 +129,7 @@ export interface RouteEdge {
   id: string;
   name?: string;
   nameSource?: RouteNameSource;
+  scaleLevel?: 1 | 2;
   from: string;
   to: string;
   routeType: RouteType;
@@ -135,6 +141,7 @@ export interface LinearFeature {
   id: string;
   name: string;
   kind: 'river' | 'mountain';
+  scaleLevel?: 1 | 2;
   paleoOnly?: boolean;
   modernOnly?: boolean;
   widthKm: number;
@@ -145,6 +152,7 @@ export interface LinearFeature {
 export interface MarshZone {
   id: string;
   name: string;
+  scaleLevel?: 1 | 2;
   paleoOnly: boolean;
   lon: number;
   lat: number;
@@ -163,8 +171,10 @@ export interface VoronoiConfig {
 
 export interface LayerVisibility {
   settlements: boolean;
-  chokepoints: boolean;
-  routes: boolean;
+  passes: boolean;
+  fords: boolean;
+  landRoutes: boolean;
+  waterRoutes: boolean;
   rivers: boolean;
   mountains: boolean;
   contours: boolean;

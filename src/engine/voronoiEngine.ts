@@ -10,7 +10,7 @@ import {
   VoronoiConfig,
   VoronoiResult,
 } from '../types/mapTypes';
-import { gridToLonLat, lonLatToGrid } from './demGenerator';
+import { getActiveRivers, gridToLonLat, lonLatToGrid } from './demGenerator';
 
 // Fast typed binary min-heap for multi-source Dijkstra on 45k grid cells
 class MinHeap {
@@ -450,18 +450,84 @@ function snapLandCell(dem: DEMGrid, gx: number, gy: number): [number, number] {
   return [sx, sy];
 }
 
+// Cached exact pixel distance to active vector river centerlines (eliminates left/right bank braiding!)
+const riverCenterDistCache = new WeakMap<DEMGrid, { paleo: Float32Array | null; modern: Float32Array | null }>();
+
+function getRiverCenterDistField(dem: DEMGrid, usePaleoGeography: boolean): Float32Array {
+  let entry = riverCenterDistCache.get(dem);
+  if (!entry) {
+    entry = { paleo: null, modern: null };
+    riverCenterDistCache.set(dem, entry);
+  }
+  const existing = usePaleoGeography ? entry.paleo : entry.modern;
+  if (existing) return existing;
+
+  const { width, height, bounds } = dem;
+  const distField = new Float32Array(width * height);
+  distField.fill(99);
+
+  const rivers = getActiveRivers(usePaleoGeography);
+  const pad = 3;
+  for (const rv of rivers) {
+    const pts = rv.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = lonLatToGrid(pts[i][0], pts[i][1], width, height, bounds);
+      const [x1, y1] = lonLatToGrid(pts[i + 1][0], pts[i + 1][1], width, height, bounds);
+      const minX = Math.max(0, Math.floor(Math.min(x0, x1)) - pad);
+      const maxX = Math.min(width - 1, Math.ceil(Math.max(x0, x1)) + pad);
+      const minY = Math.max(0, Math.floor(Math.min(y0, y1)) - pad);
+      const maxY = Math.min(height - 1, Math.ceil(Math.max(y0, y1)) + pad);
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const lenSq = dx * dx + dy * dy;
+
+      for (let py = minY; py <= maxY; py++) {
+        const row = py * width;
+        for (let px = minX; px <= maxX; px++) {
+          let t = lenSq > 1e-6 ? ((px - x0) * dx + (py - y0) * dy) / lenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const cx = x0 + t * dx;
+          const cy = y0 + t * dy;
+          const d = Math.hypot(px - cx, py - cy);
+          if (d < distField[row + px]) {
+            distField[row + px] = d;
+          }
+        }
+      }
+    }
+  }
+
+  if (usePaleoGeography) entry.paleo = distField;
+  else entry.modern = distField;
+  return distField;
+}
+
 // 8-directional terrain-aware A* least-cost path between two geo points on the real SRTM DEM
-function findTerrainSegmentAStar(
+interface SegmentAStarOptions {
+  /** Softly penalized grid indices from prior segments so leaving a chokepoint never backtracks into itself */
+  visitedCorridor?: Uint8Array;
+}
+
+/**
+ * Runs 8-directional terrain A* on the DEM grid and returns the raw grid pixel indices (from start to end).
+ * Separating pixel routing from polyline simplification lets multi-chokepoint routes:
+ *  1) apply a soft anti-backtracking corridor penalty across segments (eliminating junction hairpin/pretzel loops),
+ *  2) simplify & smooth the entire route in one unified direction-symmetric pass.
+ */
+function findTerrainSegmentPixels(
   fromLon: number,
   fromLat: number,
   toLon: number,
   toLat: number,
   routeType: RouteType,
   dem: DEMGrid,
-  config: VoronoiConfig
-): [number, number][] {
+  config: VoronoiConfig,
+  opts?: SegmentAStarOptions
+): number[] | null {
   const { width, height, isLand, elevation, slope, isRiver, isMountainBarrier } = dem;
   const total = width * height;
+  const riverCenterDist = getRiverCenterDistField(dem, config.usePaleoGeography);
 
   const [gx0, gy0] = lonLatToGrid(fromLon, fromLat, width, height, dem.bounds);
   const [gx1, gy1] = lonLatToGrid(toLon, toLat, width, height, dem.bounds);
@@ -469,10 +535,7 @@ function findTerrainSegmentAStar(
   const [ex, ey] = snapLandCell(dem, gx1, gy1);
 
   if (sx === ex && sy === ey) {
-    return [
-      [fromLon, fromLat],
-      [toLon, toLat],
-    ];
+    return [sy * width + sx];
   }
 
   const startIdx = sy * width + sx;
@@ -483,37 +546,68 @@ function findTerrainSegmentAStar(
   const parent = new Int32Array(total);
   parent.fill(-1);
   const closed = new Uint8Array(total);
+  const visitedCorridor = opts?.visitedCorridor;
 
   const cellCost = (idx: number): number => {
     if (!isLand[idx]) {
-      // Allow short coastal ferry shortcuts only for river/waterway routes if needed
       return routeType === 'river_way' ? 5.5 : 80;
     }
     const s = slope[idx];
     const m = isMountainBarrier[idx] / 255;
     const e = elevation[idx];
+    const centerD = riverCenterDist ? riverCenterDist[idx] : 99;
 
     if (routeType === 'river_way') {
-      // Strongly prefer hugging actual river valleys & navigable waterways
-      if (isRiver[idx]) return 0.16;
+      // Pin strictly onto 1-pixel vector river centerlines so shared waterways never weave/cross
+      if (centerD <= 2.2) return 0.10 + centerD * 0.35;
+      if (isRiver[idx]) return 0.24;
       const elevPen = e > 700 ? ((e - 700) / 600) * 3.5 : 0;
-      return 2.0 + s * 9.5 + m * m * 18.0 + elevPen;
+      return 2.4 + s * 9.5 + m * m * 18.0 + elevPen;
     }
+
+    // Meaningful river-crossing barrier on the centerline so land roads hug ONE riverbank
+    // cleanly instead of hopping back-and-forth across meanders/valleys (zero land×water braiding),
+    // while still permitting a single clean crossing whenever endpoints lie on opposite banks.
+    const riverCrossingPen =
+      centerD <= 1.25
+        ? routeType === 'official_road'
+          ? 9.6 + config.riverPenalty * 1.0
+          : 5.8 + config.riverPenalty * 0.7
+        : centerD <= 2.1
+          ? routeType === 'official_road'
+            ? 2.6
+            : 1.7
+          : isRiver[idx]
+            ? 2.6
+            : 0;
 
     const elevPen = e > 1100 ? ((e - 1100) / 900) * 2.2 : 0;
+    let base: number;
     if (routeType === 'mountain_trail') {
-      // Mountain passes & trails still prefer valleys/saddles over cliffs
-      const riverPen = isRiver[idx] ? Math.min(2.2, config.riverPenalty * 0.45) : 0;
-      return 1.0 + s * (3.5 + config.slopeWeight * 0.65) + m * m * (4.5 + config.mountainPenalty * 0.9) + elevPen + riverPen;
+      base =
+        1.0 +
+        s * (3.5 + config.slopeWeight * 0.65) +
+        m * m * (4.5 + config.mountainPenalty * 0.9) +
+        elevPen +
+        riverCrossingPen;
+    } else {
+      base =
+        1.0 +
+        s * (4.5 + config.slopeWeight * 0.85) +
+        m * m * (6.5 + config.mountainPenalty * 1.15) +
+        elevPen +
+        riverCrossingPen;
     }
 
-    // Official road: strongly prefers valley floors, plains, and avoids steep cliffs & unnecessary crossings
-    const riverPen = isRiver[idx] ? Math.min(2.6, config.riverPenalty * 0.55) : 0;
-    return 1.0 + s * (4.5 + config.slopeWeight * 0.85) + m * m * (6.5 + config.mountainPenalty * 1.15) + elevPen + riverPen;
+    // Softly repel subsequent chokepoint segments from retracing earlier segments (prevents U-turn loops)
+    if (visitedCorridor && visitedCorridor[idx]) {
+      base *= visitedCorridor[idx] === 2 ? 5.2 : 2.6;
+    }
+    return base;
   };
 
   // Admissible heuristic scale (minimum possible step cost)
-  const hScale = routeType === 'river_way' ? 0.16 : 0.92;
+  const hScale = routeType === 'river_way' ? 0.10 : 0.92;
   const heuristic = (x: number, y: number): number => {
     const dx = (x - ex) * 0.85;
     const dy = y - ey;
@@ -564,48 +658,187 @@ function findTerrainSegmentAStar(
     }
   }
 
-  if (!reached) {
-    return [
-      [fromLon, fromLat],
-      [toLon, toLat],
-    ];
-  }
+  if (!reached) return null;
 
-  // Reconstruct pixel path from endIdx back to startIdx
-  const revCoords: [number, number][] = [];
+  const indices: number[] = [];
   let trace = endIdx;
   while (trace !== -1) {
-    const tx = trace % width;
-    const ty = (trace - tx) / width;
-    revCoords.push(gridToLonLat(tx, ty, width, height, dem.bounds));
+    indices.push(trace);
     if (trace === startIdx) break;
     trace = parent[trace];
   }
-  revCoords.reverse();
+  indices.reverse();
+  return indices;
+}
 
-  // Anchor exact geographic endpoints, thin slightly, then apply Chaikin smoothing for natural cartographic curves
-  revCoords[0] = [fromLon, fromLat];
-  revCoords[revCoords.length - 1] = [toLon, toLat];
+function segmentsProperlyIntersect(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number],
+  d: [number, number]
+): boolean {
+  const ccw = (p1: [number, number], p2: [number, number], p3: [number, number]) =>
+    (p3[1] - p1[1]) * (p2[0] - p1[0]) - (p2[1] - p1[1]) * (p3[0] - p1[0]);
+  const d1 = ccw(c, d, a);
+  const d2 = ccw(c, d, b);
+  const d3 = ccw(a, b, c);
+  const d4 = ccw(a, b, d);
+  return ((d1 > 1e-10 && d2 < -1e-10) || (d1 < -1e-10 && d2 > 1e-10)) &&
+    ((d3 > 1e-10 && d4 < -1e-10) || (d3 < -1e-10 && d4 > 1e-10));
+}
 
-  const thinned: [number, number][] = [revCoords[0]];
-  for (let i = 1; i < revCoords.length - 1; i++) {
-    const prev = thinned[thinned.length - 1];
-    const p = revCoords[i];
-    if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 0.14) {
-      thinned.push(p);
+function segmentIntersectionPoint(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number],
+  d: [number, number]
+): [number, number] | null {
+  const rX = b[0] - a[0];
+  const rY = b[1] - a[1];
+  const sX = d[0] - c[0];
+  const sY = d[1] - c[1];
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-12) return null;
+  const t = ((c[0] - a[0]) * sY - (c[1] - a[1]) * sX) / denom;
+  return [a[0] + t * rX, a[1] + t * rY];
+}
+
+/**
+ * Untangles any residual self-intersection loop in a polyline while preserving pinned chokepoints.
+ * If a loop does not contain a pinned chokepoint, excises the loop cleanly at the crossing point;
+ * if it wraps around a chokepoint, re-routes cleanly through the chokepoint without crossing.
+ */
+function untangleSelfIntersections(
+  pts: [number, number][],
+  pinnedTargets: [number, number][]
+): [number, number][] {
+  let cur = pts.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    outer: for (let i = 0; i < cur.length - 3; i++) {
+      for (let j = i + 2; j < cur.length - 1; j++) {
+        if (!segmentsProperlyIntersect(cur[i], cur[i + 1], cur[j], cur[j + 1])) continue;
+        // Check whether any pinned chokepoint lies inside the loop [i+1 .. j]
+        let insidePin: [number, number] | null = null;
+        for (const pin of pinnedTargets) {
+          for (let k = i + 1; k <= j; k++) {
+            if (Math.hypot(cur[k][0] - pin[0], cur[k][1] - pin[1]) < 0.03) {
+              insidePin = pin;
+              break;
+            }
+          }
+          if (insidePin) break;
+        }
+        const xPt = segmentIntersectionPoint(cur[i], cur[i + 1], cur[j], cur[j + 1]);
+        if (insidePin) {
+          // Collapse the crossing pinch into a clean direct pass through the chokepoint
+          cur = [...cur.slice(0, i + 1), insidePin, ...cur.slice(j + 1)];
+        } else if (xPt) {
+          cur = [...cur.slice(0, i + 1), xPt, ...cur.slice(j + 1)];
+        } else {
+          cur = [...cur.slice(0, i + 1), ...cur.slice(j + 1)];
+        }
+        changed = true;
+        break outer;
+      }
+    }
+    if (!changed) break;
+  }
+  return cur;
+}
+
+function simplifyAndSmoothCoords(
+  coords: [number, number][],
+  isWaterway: boolean,
+  pinnedWaypoints: [number, number][]
+): [number, number][] {
+  if (coords.length <= 2) return coords;
+
+  // Direction-symmetric collinear compression: forward & reverse paths along any shared valley/river
+  // yield bit-for-bit identical vertices, eliminating phase-mismatch braiding between adjacent routes!
+  const isPinned = (pt: [number, number]) =>
+    pinnedWaypoints.some((w) => Math.hypot(pt[0] - w[0], pt[1] - w[1]) < 1e-4);
+
+  const collinear: [number, number][] = [coords[0]];
+  for (let i = 1; i < coords.length - 1; i++) {
+    const a = coords[i - 1];
+    const b = coords[i];
+    const c = coords[i + 1];
+    const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cross) > 1e-7 || isPinned(b)) {
+      collinear.push(b);
     }
   }
-  thinned.push(revCoords[revCoords.length - 1]);
+  collinear.push(coords[coords.length - 1]);
 
-  const smoothed = chaikinSmooth(thinned, 2);
-  smoothed[0] = [fromLon, fromLat];
-  smoothed[smoothed.length - 1] = [toLon, toLat];
+  // For land roads, also apply direction-symmetric Ramer-Douglas-Peucker to smooth pixel stair-steps
+  // without introducing phase asymmetry between routes sharing a corridor.
+  let simplified = collinear;
+  if (!isWaterway && collinear.length > 3) {
+    const rdp = (pts: [number, number][], eps: number): [number, number][] => {
+      if (pts.length <= 2) return pts;
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      const dx = last[0] - first[0];
+      const dy = last[1] - first[1];
+      const len = Math.hypot(dx, dy);
+      let maxD = -1;
+      let maxIdx = -1;
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (isPinned(pts[i])) {
+          maxD = Infinity;
+          maxIdx = i;
+          break;
+        }
+        const d =
+          len > 1e-9
+            ? Math.abs(dy * pts[i][0] - dx * pts[i][1] + last[0] * first[1] - last[1] * first[0]) / len
+            : Math.hypot(pts[i][0] - first[0], pts[i][1] - first[1]);
+        if (d > maxD) {
+          maxD = d;
+          maxIdx = i;
+        }
+      }
+      if (maxD > eps && maxIdx > 0) {
+        const left = rdp(pts.slice(0, maxIdx + 1), eps);
+        const right = rdp(pts.slice(maxIdx), eps);
+        return [...left.slice(0, -1), ...right];
+      }
+      return [first, last];
+    };
+    simplified = rdp(collinear, 0.045);
+  }
+
+  let smoothed = chaikinSmooth(simplified, 2);
+  smoothed[0] = coords[0];
+  smoothed[smoothed.length - 1] = coords[coords.length - 1];
+
+  // Gently seat the closest smoothed vertex back onto each intermediate chokepoint so the road
+  // visibly threads right through the pass diamond with a smooth tangent (no sharp V-kink).
+  for (const pin of pinnedWaypoints) {
+    let bestIdx = -1;
+    let bestD = Infinity;
+    for (let i = 1; i < smoothed.length - 1; i++) {
+      const d = Math.hypot(smoothed[i][0] - pin[0], smoothed[i][1] - pin[1]);
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx > 0 && bestD < 0.09) {
+      smoothed[bestIdx] = [pin[0], pin[1]];
+    }
+  }
+
+  smoothed = untangleSelfIntersections(smoothed, pinnedWaypoints);
   return smoothed.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]);
 }
 
 /**
- * Computes the true terrain-following geographic path of a strategic route on the real DEM,
- * routing strictly through any bound chokepoints (关隘/津渡) along least-cost valleys/rivers.
+ * Computes the true terrain-following geographic path of a strategic route on the real DEM.
+ * - Land routes sort multiple bound passes spatially along A->B, prevent chokepoint backtracking loops
+ *   via a soft corridor penalty, and simplify/smooth in one unified symmetric pass.
+ * - Waterways (river_way) are strictly determined by DEM + river centerlines and NEVER bent by fords (津渡).
  */
 export function computeRoutePath(
   route: RouteEdge,
@@ -618,31 +851,94 @@ export function computeRoutePath(
   const b = settlementsById[route.to];
   if (!a || !b) return [];
 
-  const waypoints: [number, number][] = [[a.lon, a.lat]];
-  for (const cid of route.chokepointIds) {
-    const cp = chokepointsById[cid];
-    if (cp) waypoints.push([cp.lon, cp.lat]);
-  }
-  waypoints.push([b.lon, b.lat]);
-
-  const fullPath: [number, number][] = [];
-  for (let i = 0; i < waypoints.length - 1; i++) {
-    const seg = findTerrainSegmentAStar(
-      waypoints[i][0],
-      waypoints[i][1],
-      waypoints[i + 1][0],
-      waypoints[i + 1][1],
-      route.routeType,
-      dem,
-      config
-    );
-    if (i === 0) {
-      fullPath.push(...seg);
-    } else {
-      fullPath.push(...seg.slice(1));
+  const midPasses: [number, number][] = [];
+  if (route.routeType !== 'river_way') {
+    const validPasses: Chokepoint[] = [];
+    for (const cid of route.chokepointIds) {
+      const cp = chokepointsById[cid];
+      if (cp && cp.kind !== 'river_ford') validPasses.push(cp);
+    }
+    // Sort multiple bound passes spatially along the A -> B chord so reverse binding order never causes 8-loops
+    if (validPasses.length > 1) {
+      const cosLat = Math.cos((((a.lat + b.lat) * 0.5) * Math.PI) / 180);
+      const abx = (b.lon - a.lon) * cosLat;
+      const aby = b.lat - a.lat;
+      const abLenSq = abx * abx + aby * aby || 1;
+      validPasses.sort((p1, p2) => {
+        const t1 = ((p1.lon - a.lon) * cosLat * abx + (p1.lat - a.lat) * aby) / abLenSq;
+        const t2 = ((p2.lon - a.lon) * cosLat * abx + (p2.lat - a.lat) * aby) / abLenSq;
+        return t1 - t2;
+      });
+    }
+    for (const cp of validPasses) {
+      midPasses.push([cp.lon, cp.lat]);
     }
   }
-  return fullPath;
+
+  const waypoints: [number, number][] = [[a.lon, a.lat], ...midPasses, [b.lon, b.lat]];
+  const { width, height } = dem;
+  const visitedCorridor = waypoints.length > 2 ? new Uint8Array(width * height) : undefined;
+
+  const rawCoords: [number, number][] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const [w0Lon, w0Lat] = waypoints[i];
+    const [w1Lon, w1Lat] = waypoints[i + 1];
+    const segPixels = findTerrainSegmentPixels(
+      w0Lon,
+      w0Lat,
+      w1Lon,
+      w1Lat,
+      route.routeType,
+      dem,
+      config,
+      visitedCorridor && i > 0 ? { visitedCorridor } : undefined
+    );
+
+    const segCoords: [number, number][] = segPixels
+      ? segPixels.map((idx) => {
+          const tx = idx % width;
+          const ty = (idx - tx) / width;
+          return gridToLonLat(tx, ty, width, height, dem.bounds);
+        })
+      : [
+          [w0Lon, w0Lat],
+          [w1Lon, w1Lat],
+        ];
+    segCoords[0] = [w0Lon, w0Lat];
+    segCoords[segCoords.length - 1] = [w1Lon, w1Lat];
+
+    if (i === 0) {
+      rawCoords.push(...segCoords);
+    } else {
+      rawCoords.push(...segCoords.slice(1));
+    }
+
+    // Mark traversed corridor cells (with 1-pixel halo) for subsequent segments, leaving a 2-pixel
+    // clearance around the exit chokepoint itself so the next segment can depart smoothly.
+    if (visitedCorridor && segPixels && i < waypoints.length - 2) {
+      const endPx = segPixels[segPixels.length - 1];
+      const endX = endPx % width;
+      const endY = (endPx - endX) / width;
+      for (const idx of segPixels) {
+        const px = idx % width;
+        const py = (idx - px) / width;
+        if (Math.hypot(px - endX, py - endY) <= 2.4) continue;
+        visitedCorridor[idx] = 2;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            const ny = py + dy;
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+            if (Math.hypot(nx - endX, ny - endY) <= 2.4) continue;
+            const ni = ny * width + nx;
+            if (visitedCorridor[ni] < 1) visitedCorridor[ni] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  return simplifyAndSmoothCoords(rawCoords, route.routeType === 'river_way', midPasses);
 }
 
 export function computeAllRoutePaths(
@@ -659,6 +955,115 @@ export function computeAllRoutePaths(
     result[r.id] = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
   }
   return result;
+}
+
+export const FORD_WATERWAY_LOCK_KM = 10;
+
+export function closestPointOnLonLatPolyline(
+  lon: number,
+  lat: number,
+  pts: [number, number][]
+): { lon: number; lat: number; distKm: number } {
+  if (!pts || pts.length === 0) return { lon, lat, distKm: Infinity };
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  if (pts.length === 1) {
+    const d = Math.hypot((lon - pts[0][0]) * cosLat * 111.32, (lat - pts[0][1]) * 111.32);
+    return { lon: pts[0][0], lat: pts[0][1], distKm: d };
+  }
+  let bestDist = Infinity;
+  let bestLon = pts[0][0];
+  let bestLat = pts[0][1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[i + 1];
+    const dx = (x2 - x1) * cosLat;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq > 1e-12 ? (((lon - x1) * cosLat) * dx + (lat - y1) * dy) / lenSq : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    const dKm = Math.hypot((lon - px) * cosLat * 111.32, (lat - py) * 111.32);
+    if (dKm < bestDist) {
+      bestDist = dKm;
+      bestLon = px;
+      bestLat = py;
+    }
+  }
+  return { lon: bestLon, lat: bestLat, distKm: bestDist };
+}
+
+/**
+ * Projects a geographic coordinate onto the closest point across all waterway (river_way) polylines.
+ * Used to constrain river_ford (津渡) sliding strictly along the connected waterway network.
+ */
+export function projectPointToWaterways(
+  lon: number,
+  lat: number,
+  routes: RouteEdge[],
+  routePaths: Record<string, [number, number][]> | undefined,
+  maxDistKm = Infinity
+): { lon: number; lat: number; distKm: number; routeId: string } | null {
+  if (!routePaths) return null;
+  let best: { lon: number; lat: number; distKm: number; routeId: string } | null = null;
+  for (const r of routes) {
+    if (r.routeType !== 'river_way') continue;
+    const pts = routePaths[r.id];
+    if (!pts || pts.length < 2) continue;
+    const proj = closestPointOnLonLatPolyline(lon, lat, pts);
+    if (proj.distKm <= maxDistKm && (!best || proj.distKm < best.distKm)) {
+      best = { lon: proj.lon, lat: proj.lat, distKm: proj.distKm, routeId: r.id };
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns every waterway (river_way) whose polyline passes through / sits under a river_ford (津渡).
+ */
+export function getLockedWaterwaysForFord(
+  ford: Pick<Chokepoint, 'lon' | 'lat' | 'kind'>,
+  routes: RouteEdge[],
+  routePaths: Record<string, [number, number][]> | undefined,
+  thresholdKm = FORD_WATERWAY_LOCK_KM
+): RouteEdge[] {
+  if (ford.kind !== 'river_ford' || !routePaths) return [];
+  const matches: { route: RouteEdge; distKm: number }[] = [];
+  for (const r of routes) {
+    if (r.routeType !== 'river_way') continue;
+    const pts = routePaths[r.id];
+    if (!pts || pts.length < 2) continue;
+    const proj = closestPointOnLonLatPolyline(ford.lon, ford.lat, pts);
+    if (proj.distKm <= thresholdKm) {
+      matches.push({ route: r, distKm: proj.distKm });
+    }
+  }
+  matches.sort((a, b) => a.distKm - b.distKm);
+  return matches.map((m) => m.route);
+}
+
+/**
+ * Returns every river_ford (津渡) spatially locking a given waterway route.
+ */
+export function getFordsLockingWaterway(
+  routeId: string,
+  chokepoints: Chokepoint[],
+  routePaths: Record<string, [number, number][]> | undefined,
+  thresholdKm = FORD_WATERWAY_LOCK_KM
+): Chokepoint[] {
+  const pts = routePaths?.[routeId];
+  if (!pts || pts.length < 2) return [];
+  const matches: { cp: Chokepoint; distKm: number }[] = [];
+  for (const cp of chokepoints) {
+    if (cp.kind !== 'river_ford') continue;
+    const proj = closestPointOnLonLatPolyline(cp.lon, cp.lat, pts);
+    if (proj.distKm <= thresholdKm) {
+      matches.push({ cp, distKm: proj.distKm });
+    }
+  }
+  matches.sort((a, b) => a.distKm - b.distKm);
+  return matches.map((m) => m.cp);
 }
 
 export function computeRouteMetrics(
