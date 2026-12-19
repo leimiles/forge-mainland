@@ -34,6 +34,7 @@ import {
 import { computeAllRoutePaths, computeVoronoiTerritories } from './engine/voronoiEngine';
 import {
   Chokepoint,
+  ChokepointFactionId,
   ChokepointKind,
   ChokepointTier,
   EraId,
@@ -51,14 +52,22 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v11';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v13';
 
 const INITIAL_TIER_BY_ID = new Map<string, SettlementTier>(
   INITIAL_SETTLEMENTS.map((s) => [s.id, s.tier])
 );
 
+const INITIAL_SETTLEMENT_NAME_BY_ERA = new Map<string, Partial<Record<EraId, string>>>(
+  INITIAL_SETTLEMENTS.filter((s) => s.nameByEra).map((s) => [s.id, s.nameByEra!])
+);
+
 const INITIAL_CHOKEPOINT_TIER_BY_ID = new Map<string, ChokepointTier>(
   INITIAL_CHOKEPOINTS.map((c) => [c.id, c.tier])
+);
+
+const INITIAL_CHOKEPOINT_FACTION_BY_ID = new Map<string, Record<EraId, ChokepointFactionId>>(
+  INITIAL_CHOKEPOINTS.filter((c) => c.factionByEra).map((c) => [c.id, c.factionByEra!])
 );
 
 function normalizeSettlementTier(rawTier: unknown, id?: string): SettlementTier {
@@ -107,10 +116,18 @@ function sanitizeChokepointsAndRoutes(
     const mig = kind === 'river_ford' ? LEGACY_FORD_SNAP_MIGRATIONS[c.id] : undefined;
     const isLegacyPos =
       mig && Math.abs(c.lon - mig.oldLon) < 0.001 && Math.abs(c.lat - mig.oldLat) < 0.001;
+    const factionByEra =
+      c.factionByEra ??
+      INITIAL_CHOKEPOINT_FACTION_BY_ID.get(c.id) ?? {
+        pingwang_dongqian: 'neutral',
+        sanjia_fenjin: 'neutral',
+        zhanguo_qixiong: 'neutral',
+      };
     return {
       ...c,
       kind,
       tier,
+      factionByEra,
       lon: isLegacyPos ? mig.lon : c.lon,
       lat: isLegacyPos ? mig.lat : c.lat,
       controlsRouteId: kind === 'river_ford' ? undefined : c.controlsRouteId,
@@ -174,6 +191,7 @@ function loadInitialState(): SavedDraft {
           settlements: parsed.settlements.map((s) => ({
             ...s,
             tier: normalizeSettlementTier(s.tier, s.id),
+            nameByEra: s.nameByEra ?? INITIAL_SETTLEMENT_NAME_BY_ERA.get(s.id),
           })),
           chokepoints: sanitized.chokepoints,
           routes: sanitized.routes,
@@ -376,6 +394,25 @@ export default function App() {
     const isFord = kind === 'river_ford';
     const countOfKind = chokepoints.filter((c) => c.kind === kind).length + 1;
     const id = `${isFord ? 'ford' : 'pass'}_custom_${Date.now().toString(36).slice(-4)}`;
+    const gx = Math.max(
+      0,
+      Math.min(
+        voronoi.width - 1,
+        Math.round(((lon - dem.bounds.lonMin) / (dem.bounds.lonMax - dem.bounds.lonMin)) * (voronoi.width - 1))
+      )
+    );
+    const gy = Math.max(
+      0,
+      Math.min(
+        voronoi.height - 1,
+        Math.round(((dem.bounds.latMax - lat) / (dem.bounds.latMax - dem.bounds.latMin)) * (voronoi.height - 1))
+      )
+    );
+    const ownerIdx = voronoi.ownerIndex[gy * voronoi.width + gx];
+    const ownerSettlement = ownerIdx >= 0 ? settlements[ownerIdx] : undefined;
+    const factionByEra: Record<EraId, ChokepointFactionId> = ownerSettlement
+      ? { ...ownerSettlement.factionByEra }
+      : { pingwang_dongqian: 'neutral', sanjia_fenjin: 'neutral', zhanguo_qixiong: 'neutral' };
     const newNode: Chokepoint = {
       id,
       name: isFord ? `新津渡${countOfKind}` : `新关隘${countOfKind}`,
@@ -384,6 +421,7 @@ export default function App() {
       tier: 'medium',
       lon: Number(lon.toFixed(isFord ? 4 : 3)),
       lat: Number(lat.toFixed(isFord ? 4 : 3)),
+      factionByEra,
     };
     setChokepoints((prev) => [...prev, newNode]);
     setSelected({ kind: 'chokepoint', id });
@@ -564,9 +602,14 @@ export default function App() {
         if (ft === 'settlement' && f.geometry?.type === 'Point') {
           const [lon, lat] = f.geometry.coordinates;
           const activeF = (f.properties.faction_active || 'zhou') as FactionId;
+          const stId = String(f.id || `city_${nextSettlements.length + 1}`);
           nextSettlements.push({
-            id: String(f.id || `city_${nextSettlements.length + 1}`),
-            name: String(f.properties.name || '未命名城池'),
+            id: stId,
+            name: String(f.properties.base_name || f.properties.name || '未命名城池'),
+            nameByEra:
+              f.properties.name_by_era && typeof f.properties.name_by_era === 'object'
+                ? f.properties.name_by_era
+                : INITIAL_SETTLEMENT_NAME_BY_ERA.get(stId),
             modernRef: String(f.properties.modern_ref || ''),
             lon: Number(lon),
             lat: Number(lat),

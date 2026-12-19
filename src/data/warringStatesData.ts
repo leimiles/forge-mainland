@@ -1,11 +1,13 @@
 import {
   Chokepoint,
+  ChokepointFactionId,
   EraId,
   FactionId,
   FactionInfo,
   GeoBounds,
   GeoRegionId,
   GeoRegionInfo,
+  HydraulicLandmark,
   LinearFeature,
   MarshZone,
   RouteEdge,
@@ -23,26 +25,26 @@ export const ERA_METADATA: Record<EraId, { label: string; year: string; summary:
   pingwang_dongqian: {
     label: '平王东迁',
     year: '前 770 年',
-    summary: '犬戎破镐京，周平王东迁洛邑，秦襄公始列诸侯。王室初迁畿内尚存，齐晋秦楚未成霸业，西戎北狄东夷东胡环伺四境。',
+    summary: '犬戎破镐京，周平王东迁洛邑，秦襄公始列诸侯。王室初迁畿内尚存，齐晋秦楚未成霸业，西戎北狄东夷东胡与南方百越环伺四境。',
   },
   sanjia_fenjin: {
     label: '三家分晋',
     year: '前 403 年',
-    summary: '周威烈王初命韩、赵、魏为诸侯，赵已并代地，西戎义渠、林胡北狄与辽东东胡仍踞塞外。',
+    summary: '周威烈王初命韩、赵、魏为诸侯，赵已并代地，西戎义渠、林胡北狄、辽东东胡与江南百越仍踞四境。',
   },
   zhanguo_qixiong: {
     label: '战国七雄',
     year: '前 260 年',
-    summary: '秦灭巴蜀义渠并拔楚郢都，燕拓辽东，楚东迁陈郢，阴山塞外匈奴南逼长城，长平之战一触即发。',
+    summary: '秦灭巴蜀义渠并拔楚郢都，燕拓辽东，楚东迁陈郢，阴山塞外匈奴南逼长城，东南瓯闽百越犹保武夷之外，长平之战一触即发。',
   },
 };
 
 /**
  * Historically extant states & frontier peoples for each era slice (strictly filtered by primary annals:
- * 左传 / 史记世家与匈奴列传 / 竹书纪年 / 资治通鉴 / 华阳国志 / 后汉书·西羌传)
+ * 左传 / 史记世家与匈奴列传 / 东越列传 / 竹书纪年 / 资治通鉴 / 华阳国志 / 后汉书·西羌传)
  */
 export const ERA_ACTIVE_FACTIONS: Record<EraId, FactionId[]> = {
-  // 前 770 年（平王东迁 · 东周开端）：犬戎据关中丰镐，秦襄公始封西陲，晋尚在晋南，楚尚居丹阳，莱夷与淮夷尚存
+  // 前 770 年（平王东迁 · 东周开端）：犬戎据关中丰镐，秦襄公始封西陲，晋尚在晋南，楚尚居丹阳，莱夷淮夷与湘赣浙闽百越尚存
   pingwang_dongqian: [
     'zhou',
     'jin',
@@ -62,8 +64,9 @@ export const ERA_ACTIVE_FACTIONS: Record<EraId, FactionId[]> = {
     'beidi',
     'donghu',
     'dongyi',
+    'baiyue',
   ],
-  // 前 403 年（三家分晋）：陈(前478)、吴(前473)、古代(前457)、莱夷与淮夷已并入齐楚；边疆存西戎义渠、塞北林胡楼烦(北狄)、辽东东胡
+  // 前 403 年（三家分晋）：陈(前478)、吴(前473)、古代(前457)、莱夷与淮夷已并入齐楚；楚已据长沙，干越与瓯闽百越仍踞赣浙闽
   sanjia_fenjin: [
     'zhou',
     'wei',
@@ -83,9 +86,10 @@ export const ERA_ACTIVE_FACTIONS: Record<EraId, FactionId[]> = {
     'yiqu',
     'beidi',
     'donghu',
+    'baiyue',
   ],
-  // 前 260 年（长平之战）：义渠(前272亡于秦)、东胡已东退辽东外；阴山塞外为匈奴南逼长城
-  zhanguo_qixiong: ['qin', 'chu', 'qi', 'zhao', 'wei', 'han', 'yan', 'zhou', 'lu', 'wey', 'xiongnu'],
+  // 前 260 年（长平之战）：义渠(前272亡于秦)、东胡已东退辽东外；塞外匈奴南逼长城，东南东瓯闽越（百越）犹立于武夷之外
+  zhanguo_qixiong: ['qin', 'chu', 'qi', 'zhao', 'wei', 'han', 'yan', 'zhou', 'lu', 'wey', 'xiongnu', 'baiyue'],
 };
 
 export const FACTIONS: Record<FactionId, FactionInfo> = {
@@ -103,8 +107,8 @@ export const FACTIONS: Record<FactionId, FactionInfo> = {
   han: { id: 'han', name: '韩国', shortName: '韩', color: '#4F7742', strokeColor: '#82B370', textColor: '#ECFCCB' },
   // 燕（北方玄青 · 靛蓝）
   yan: { id: 'yan', name: '燕国', shortName: '燕', color: '#2F568F', strokeColor: '#6394D8', textColor: '#DBEAFE' },
-  // 东周（周人尚赤 · 王畿丹金，兼顾尚赤与王室标识且不与楚红混色）
-  zhou: { id: 'zhou', name: '东周', shortName: '周', color: '#C75B2A', strokeColor: '#F29463', textColor: '#FFEDD5' },
+  // 周王畿（周人尚赤 · 王畿丹金，兼顾尚赤与王室标识且不与楚红混色）
+  zhou: { id: 'zhou', name: '周王畿', shortName: '周', color: '#C75B2A', strokeColor: '#F29463', textColor: '#FFEDD5' },
   // 宋（殷商后裔 · 尚白月银）
   song: { id: 'song', name: '宋国', shortName: '宋', color: '#9BA6B2', strokeColor: '#D8E1EB', textColor: '#F8FAFC' },
   // 鲁（松柏青绿）
@@ -124,15 +128,17 @@ export const FACTIONS: Record<FactionId, FactionInfo> = {
   // 卫（河内灰蓝）
   wey: { id: 'wey', name: '卫国', shortName: '卫', color: '#4C6C8F', strokeColor: '#81A5CC', textColor: '#E0F2FE' },
   // 西戎 · 犬戎与义渠（黄土高原赭陶色）
-  yiqu: { id: 'yiqu', name: '西戎（犬戎 / 义渠）', shortName: '西戎', color: '#B0623A', strokeColor: '#E3946B', textColor: '#FFEDD5' },
+  yiqu: { id: 'yiqu', name: '西戎', shortName: '西戎', color: '#B0623A', strokeColor: '#E3946B', textColor: '#FFEDD5' },
   // 北狄 · 诸狄与林胡楼烦（塞北苍岩灰褐）
-  beidi: { id: 'beidi', name: '北狄（诸狄 / 林胡）', shortName: '北狄', color: '#6E655A', strokeColor: '#A89E91', textColor: '#F5F5F4' },
+  beidi: { id: 'beidi', name: '北狄', shortName: '北狄', color: '#6E655A', strokeColor: '#A89E91', textColor: '#F5F5F4' },
   // 东胡 · 山戎（东北霜松青灰）
-  donghu: { id: 'donghu', name: '东胡（山戎）', shortName: '东胡', color: '#4B7A78', strokeColor: '#82B8B5', textColor: '#CCFBF1' },
+  donghu: { id: 'donghu', name: '东胡', shortName: '东胡', color: '#4B7A78', strokeColor: '#82B8B5', textColor: '#CCFBF1' },
   // 东夷 · 莱夷、莒与淮夷（东海古陶褐黄）
-  dongyi: { id: 'dongyi', name: '东夷（莱 / 淮夷）', shortName: '东夷', color: '#846E42', strokeColor: '#BAA270', textColor: '#FEF3C7' },
+  dongyi: { id: 'dongyi', name: '东夷', shortName: '东夷', color: '#846E42', strokeColor: '#BAA270', textColor: '#FEF3C7' },
   // 匈奴（阴山草原铁锈赤褐）
   xiongnu: { id: 'xiongnu', name: '匈奴', shortName: '匈奴', color: '#8E4438', strokeColor: '#CC7B6E', textColor: '#FEE2E2' },
+  // 百越 · 扬越、干越、瓯越与闽越（南方竹青苔绿，与楚朱红、越黛青清晰区分）
+  baiyue: { id: 'baiyue', name: '百越', shortName: '百越', color: '#7C8736', strokeColor: '#B5C45E', textColor: '#F7FEE7' },
 };
 
 export const GEO_REGIONS: Record<GeoRegionId, GeoRegionInfo> = {
@@ -285,11 +291,20 @@ export function getSettlementGeoRegionId(s: Pick<Settlement, 'lon' | 'lat'>): Ge
   return inferGeoRegionFromLonLat(s.lon, s.lat);
 }
 
+export function getSettlementDisplayName(
+  s: Pick<Settlement, 'name' | 'nameByEra'>,
+  era: EraId
+): string {
+  const eraName = s.nameByEra?.[era];
+  return eraName && eraName.trim() ? eraName.trim() : s.name;
+}
+
 export const INITIAL_SETTLEMENTS: Settlement[] = [
   // 关中与巴蜀
   {
     id: 'city_xianyang',
     name: '咸阳',
+    nameByEra: { pingwang_dongqian: '丰镐', sanjia_fenjin: '丰镐', zhanguo_qixiong: '咸阳' },
     modernRef: '陕西咸阳东北（宗周丰镐故地）',
     lon: 108.76,
     lat: 34.41,
@@ -297,19 +312,20 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.32,
     factionByEra: { pingwang_dongqian: 'yiqu', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     provinceRgb: [94, 114, 140],
-    note: '西周丰镐宗周故地，前771年犬戎破镐京占据关中东段，秦文公东伐收复；秦孝公十二年筑咸阳迁都，统御关中盆地。',
+    note: '西周丰镐宗周故地，前771年犬戎破镐京占据关中东段，秦文公东伐收复；前350年秦孝公商鞅筑咸阳迁都，统御关中盆地。',
   },
   {
     id: 'city_yongcheng',
     name: '雍城',
-    modernRef: '陕西宝鸡凤翔',
+    nameByEra: { pingwang_dongqian: '汧邑', sanjia_fenjin: '雍城', zhanguo_qixiong: '雍城' },
+    modernRef: '陕西宝鸡凤翔（近古汧邑）',
     lon: 107.39,
     lat: 34.52,
     tier: 'large',
     voronoiWeight: 1.05,
     factionByEra: { pingwang_dongqian: 'qin', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     provinceRgb: [112, 132, 160],
-    note: '前770年秦襄公护平王东迁始列诸侯，立足西陲汧渭一带；前677年秦德公迁都雍城，西控陇右与散关古道。',
+    note: '前770年秦襄公护平王东迁始列诸侯，初居汧邑；前677年秦德公迁都雍城，西控陇右与散关古道。',
   },
   {
     id: 'city_yiqu',
@@ -326,6 +342,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_hanzhong',
     name: '汉中',
+    nameByEra: { pingwang_dongqian: '南郑', sanjia_fenjin: '南郑', zhanguo_qixiong: '汉中' },
     modernRef: '陕西汉中（南郑）',
     lon: 107.03,
     lat: 33.07,
@@ -333,7 +350,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.08,
     factionByEra: { pingwang_dongqian: 'shu', sanjia_fenjin: 'shu', zhanguo_qixiong: 'qin' },
     provinceRgb: [78, 146, 134],
-    note: '夹于秦岭与大巴山之间的盆地咽喉（南郑），春秋战国前期为秦蜀反复争夺之要地，前312年秦置汉中郡。',
+    note: '夹于秦岭与大巴山之间的盆地咽喉（春秋战国前期称南郑），为秦蜀反复争夺之要地，前312年秦置汉中郡。',
   },
   {
     id: 'city_chengdu',
@@ -380,39 +397,69 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lon: 113.74,
     lat: 34.39,
     tier: 'large',
-    voronoiWeight: 1.0,
+    voronoiWeight: 0.94,
     factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'zheng', zhanguo_qixiong: 'han' },
     provinceRgb: [176, 122, 56],
     note: '平王东迁之际郑武公灭郐与东虢定都于此；前375年韩灭郑迁都新郑，地处天下四战之冲。',
   },
   {
+    id: 'city_yangzhai',
+    name: '阳翟',
+    nameByEra: { pingwang_dongqian: '栎邑', sanjia_fenjin: '阳翟', zhanguo_qixiong: '阳翟' },
+    modernRef: '河南禹州（夏禹故都 / 郑栎邑）',
+    lon: 113.47,
+    lat: 34.15,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 0.88,
+    factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'han', zhanguo_qixiong: 'han' },
+    provinceRgb: [132, 166, 98],
+    note: '春秋为郑国别都栎邑（《左传》郑厉公居栎）；前408年韩景侯自平阳迁都阳翟，为三家分晋时期韩国国都，前375年灭郑后迁新郑。',
+  },
+  {
     id: 'city_shangdang',
     name: '上党',
-    modernRef: '山西长治（长子）',
+    nameByEra: { pingwang_dongqian: '潞邑', sanjia_fenjin: '上党', zhanguo_qixiong: '上党' },
+    modernRef: '山西长治（古赤狄潞氏 / 长子）',
     lon: 113.05,
     lat: 36.13,
     tier: 'medium',
     voronoiWeight: 1.06,
     factionByEra: { pingwang_dongqian: 'beidi', sanjia_fenjin: 'han', zhanguo_qixiong: 'zhao' },
     provinceRgb: [196, 144, 72],
-    note: '雄踞太行山脊之巅，“天下之脊”；东周初为赤狄潞氏所据，前594年晋景公灭赤狄入晋，战国成韩赵秦必争之咽喉。',
+    note: '雄踞太行山脊之巅，“天下之脊”；东周初为赤狄潞氏（潞邑）所据，前594年晋景公灭赤狄入晋，战国成韩赵秦必争之咽喉。',
+  },
+  {
+    id: 'city_jiang',
+    name: '绛',
+    nameByEra: { pingwang_dongqian: '翼', sanjia_fenjin: '绛', zhanguo_qixiong: '绛' },
+    modernRef: '山西侯马—曲沃（晋都翼 / 新田）',
+    lon: 111.46,
+    lat: 35.62,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 0.78,
+    factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'jin', zhanguo_qixiong: 'qin' },
+    provinceRgb: [142, 92, 164],
+    note: '晋国世都：平王东迁时晋文侯仇都翼，前585年晋景公迁新田（新绛）；前403年三家分晋后晋公仅余绛、曲沃二邑，前376年绝祀，战国后期入秦河东郡。',
   },
   {
     id: 'city_anyi',
     name: '安邑',
-    modernRef: '山西运城夏县（近晋初都翼）',
+    modernRef: '山西运城夏县',
     lon: 111.12,
     lat: 35.14,
     tier: 'large',
-    voronoiWeight: 1.02,
+    voronoiWeight: 0.96,
     factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     provinceRgb: [128, 102, 178],
-    note: '晋南河东腹地，平王东迁时晋文侯都翼（紧邻安邑）；三家分晋后为魏国初都，战国后期归秦。',
+    note: '晋南河东腹地，三家分晋后为魏国初都，盐池富饶、西扼蒲津茅津，前286年归秦。',
   },
   {
     id: 'city_daliang',
     name: '大梁',
-    modernRef: '河南开封（古浚仪）',
+    nameByEra: { pingwang_dongqian: '启封', sanjia_fenjin: '大梁', zhanguo_qixiong: '大梁' },
+    modernRef: '河南开封（古启封 / 浚仪）',
     lon: 114.35,
     lat: 34.79,
     tier: 'mega',
@@ -424,18 +471,34 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_yewang',
     name: '野王',
+    nameByEra: { pingwang_dongqian: '温邑', sanjia_fenjin: '野王', zhanguo_qixiong: '野王' },
     modernRef: '河南沁阳（河内温原故地）',
     lon: 112.95,
     lat: 35.09,
     tier: 'small',
-    voronoiWeight: 0.88,
+    voronoiWeight: 0.86,
     factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     provinceRgb: [148, 122, 198],
     note: '太行南麓河内重镇，平王东迁初尚属周王畿温、原之地，后入晋魏；前262年秦将白起攻拔野王直接引发长平之战。',
   },
   {
+    id: 'city_zhaoge',
+    name: '朝歌',
+    nameByEra: { pingwang_dongqian: '朝歌', sanjia_fenjin: '中牟', zhanguo_qixiong: '朝歌' },
+    modernRef: '河南鹤壁淇县（卫都朝歌 / 赵都中牟）',
+    lon: 114.20,
+    lat: 35.61,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 0.86,
+    factionByEra: { pingwang_dongqian: 'wey', sanjia_fenjin: 'zhao', zhanguo_qixiong: 'wei' },
+    provinceRgb: [110, 148, 188],
+    note: '淇水重镇：前770年卫武公都朝歌（前660年为狄所破）；战国前期前424—前386年赵献侯、烈侯都中牟（今鹤壁西，紧邻朝歌）；战国后期属魏国河内朝歌。',
+  },
+  {
     id: 'city_puyang',
     name: '濮阳',
+    nameByEra: { pingwang_dongqian: '帝丘', sanjia_fenjin: '帝丘', zhanguo_qixiong: '濮阳' },
     modernRef: '河南濮阳西南（古帝丘）',
     lon: 115.03,
     lat: 35.76,
@@ -443,7 +506,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 0.78,
     factionByEra: { pingwang_dongqian: 'wey', sanjia_fenjin: 'wey', zhanguo_qixiong: 'wey' },
     provinceRgb: [86, 136, 182],
-    note: '古帝丘之地，前629年卫成公迁都于此，卫国坚守近四百年；前241年秦拔濮阳置东郡、徙卫君于野王，至前209年方绝祀。',
+    note: '古帝丘之地，前629年卫成公迁都于此，卫国坚守近四百年；战国称濮阳，前241年秦拔濮阳置东郡。',
   },
   {
     id: 'city_suiyang',
@@ -474,6 +537,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_jinyang',
     name: '晋阳',
+    nameByEra: { pingwang_dongqian: '大原', sanjia_fenjin: '晋阳', zhanguo_qixiong: '晋阳' },
     modernRef: '山西太原南（古大原）',
     lon: 112.48,
     lat: 37.71,
@@ -486,6 +550,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_daijun',
     name: '代郡',
+    nameByEra: { pingwang_dongqian: '代城', sanjia_fenjin: '代城', zhanguo_qixiong: '代郡' },
     modernRef: '河北蔚县代王城',
     lon: 114.72,
     lat: 39.88,
@@ -493,7 +558,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.24,
     factionByEra: { pingwang_dongqian: 'beidi', sanjia_fenjin: 'zhao', zhanguo_qixiong: 'zhao' },
     provinceRgb: [158, 62, 52],
-    note: '春秋为北方狄族古代国都城，前457年赵襄子灭代并入赵，成为赵国北疆与胡服骑射重镇。',
+    note: '春秋为北方狄族古代国都城（代城），前457年赵襄子灭代并入赵，战国赵武灵王后置代郡。',
   },
   {
     id: 'city_yinshan',
@@ -524,6 +589,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_xiadu',
     name: '燕下都',
+    nameByEra: { pingwang_dongqian: '武阳', sanjia_fenjin: '燕下都', zhanguo_qixiong: '燕下都' },
     modernRef: '河北易县武阳城',
     lon: 115.53,
     lat: 39.32,
@@ -531,11 +597,12 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.05,
     factionByEra: { pingwang_dongqian: 'yan', sanjia_fenjin: 'yan', zhanguo_qixiong: 'yan' },
     provinceRgb: [82, 128, 194],
-    note: '燕国南部军事重镇，依易水设防，抗衡赵、齐。',
+    note: '易水之滨燕国南部重镇，早期称武阳邑，战国营建为燕下都，依易水设防抗衡赵、齐。',
   },
   {
     id: 'city_xiangping',
     name: '襄平',
+    nameByEra: { pingwang_dongqian: '东胡部', sanjia_fenjin: '东胡部', zhanguo_qixiong: '襄平' },
     modernRef: '辽宁辽阳',
     lon: 123.16,
     lat: 41.27,
@@ -543,7 +610,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.35,
     factionByEra: { pingwang_dongqian: 'donghu', sanjia_fenjin: 'donghu', zhanguo_qixiong: 'yan' },
     provinceRgb: [50, 92, 152],
-    note: '春秋战国前期为山戎、东胡活动区，约前300年燕将秦开袭破东胡却地千余里后置辽东郡治。',
+    note: '春秋战国前期为山戎、东胡活动区，约前300年燕将秦开袭破东胡却地千余里后置辽东郡治襄平。',
   },
 
   // 齐国、鲁国与东夷
@@ -562,6 +629,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_jimo',
     name: '即墨',
+    nameByEra: { pingwang_dongqian: '莱城', sanjia_fenjin: '即墨', zhanguo_qixiong: '即墨' },
     modernRef: '山东平度东南（古莱夷之地）',
     lon: 120.12,
     lat: 36.69,
@@ -569,7 +637,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.18,
     factionByEra: { pingwang_dongqian: 'dongyi', sanjia_fenjin: 'qi', zhanguo_qixiong: 'qi' },
     provinceRgb: [72, 154, 112],
-    note: '胶东重镇，东周初属东夷莱国之地，前567年齐灵公灭莱拓至胶东；战国田单火牛阵复齐之孤城。',
+    note: '胶东重镇，东周初属东夷莱国（莱城），前567年齐灵公灭莱拓至胶东；战国田单火牛阵复齐之孤城即墨。',
   },
   {
     id: 'city_liaocheng',
@@ -612,18 +680,20 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_yingdu',
     name: '郢都',
-    modernRef: '湖北荆州纪南城（楚初都丹阳近此）',
+    nameByEra: { pingwang_dongqian: '郢邑', sanjia_fenjin: '郢都', zhanguo_qixiong: '江陵' },
+    modernRef: '湖北荆州纪南城',
     lon: 112.19,
     lat: 30.42,
     tier: 'mega',
     voronoiWeight: 1.32,
     factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
     provinceRgb: [46, 126, 142],
-    note: '东周初楚若敖尚居丹阳，前689年楚文王迁都纪南郢都后盛极四百年；前278年为白起所拔。',
+    note: '东周初楚若敖尚都丹阳，前689年楚文王迁都纪南郢都后盛极四百年；前278年为白起所拔，秦置南郡治江陵。',
   },
   {
     id: 'city_wancheng',
     name: '宛城',
+    nameByEra: { pingwang_dongqian: '申邑', sanjia_fenjin: '宛城', zhanguo_qixiong: '宛城' },
     modernRef: '河南南阳（东周初申国故地）',
     lon: 112.53,
     lat: 33.00,
@@ -631,11 +701,12 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.12,
     factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
     provinceRgb: [62, 142, 158],
-    note: '南阳盆地核心，平王东迁时为周王室南藩申国（平王母族）、吕国与汉阳诸姬之地；前688年后楚文王灭申邓置宛，成楚北上中原前哨。',
+    note: '南阳盆地核心，平王东迁时为周王室南藩申国（申邑，平王母族）；前688年后楚文王灭申邓置宛，成楚北上中原前哨，后入秦南阳郡。',
   },
   {
     id: 'city_chenying',
     name: '陈郢',
+    nameByEra: { pingwang_dongqian: '宛丘', sanjia_fenjin: '陈城', zhanguo_qixiong: '陈郢' },
     modernRef: '河南周口淮阳（古宛丘）',
     lon: 114.88,
     lat: 33.73,
@@ -643,31 +714,33 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.08,
     factionByEra: { pingwang_dongqian: 'chen', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
     provinceRgb: [38, 112, 128],
-    note: '东周初为陈国故都宛丘，前478年楚灭陈置县；郢都失陷后楚顷襄王东迁于此。',
+    note: '东周初为陈国故都宛丘，前478年楚灭陈置陈县；前278年郢都失陷后楚顷襄王东迁于此，称陈郢。',
   },
   {
     id: 'city_shouchun',
     name: '寿春',
-    modernRef: '安徽淮南寿县（古淮夷群舒之地）',
+    nameByEra: { pingwang_dongqian: '州来', sanjia_fenjin: '寿春', zhanguo_qixiong: '寿春' },
+    modernRef: '安徽淮南寿县（古州来 / 淮夷群舒）',
     lon: 116.78,
     lat: 32.58,
     tier: 'large',
     voronoiWeight: 1.24,
     factionByEra: { pingwang_dongqian: 'dongyi', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
     provinceRgb: [54, 134, 150],
-    note: '淮南重镇，肥水、淮水交汇处，东周初属淮夷、群舒与六蓼之地，春秋中后期并入楚国，战国末期为楚最后都城。',
+    note: '淮南重镇，肥水、淮水交汇处，东周初属淮夷州来与群舒六蓼之地，春秋中后期并入楚国称寿春，战国末期为楚最后都城。',
   },
   {
     id: 'city_wujun',
     name: '巫郡',
-    modernRef: '重庆巫山',
+    nameByEra: { pingwang_dongqian: '丹阳', sanjia_fenjin: '巫郡', zhanguo_qixiong: '巫郡' },
+    modernRef: '重庆巫山—湖北秭归（楚初都丹阳）',
     lon: 109.88,
     lat: 31.07,
     tier: 'medium',
     voronoiWeight: 1.06,
     factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
     provinceRgb: [72, 152, 166],
-    note: '长江三峡咽喉，东周初楚都丹阳近此，扼巴蜀东出江汉之水道。',
+    note: '长江三峡咽喉：平王东迁时楚若敖尚都丹阳（今秭归—三峡一带），战国楚置巫郡，前277年入秦。',
   },
   {
     id: 'city_changsha',
@@ -676,10 +749,10 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lon: 112.94,
     lat: 28.22,
     tier: 'large',
-    voronoiWeight: 1.38,
-    factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
+    voronoiWeight: 1.24,
+    factionByEra: { pingwang_dongqian: 'baiyue', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
     provinceRgb: [34, 102, 118],
-    note: '楚南黔中与湘江谷地重镇，盛产铜锡与稻米。',
+    note: '湘江谷地重镇：东周初尚为扬越（百越）与群蛮居地，春秋中后期楚国南拓入湘建置长沙，盛产铜锡稻米。',
   },
   {
     id: 'city_gusu',
@@ -711,7 +784,8 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_jinling',
     name: '金陵',
-    modernRef: '江苏南京（古冶城 / 长干）',
+    nameByEra: { pingwang_dongqian: '冶城', sanjia_fenjin: '越城', zhanguo_qixiong: '金陵' },
+    modernRef: '江苏南京（古冶城 / 越城）',
     lon: 118.78,
     lat: 32.04,
     tier: 'medium',
@@ -750,6 +824,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_wuxing',
     name: '吴兴',
+    nameByEra: { pingwang_dongqian: '乌程', sanjia_fenjin: '乌程', zhanguo_qixiong: '菰城' },
     modernRef: '浙江湖州（古乌程 / 菰城）',
     lon: 120.09,
     lat: 30.89,
@@ -758,7 +833,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 0.86,
     factionByEra: { pingwang_dongqian: 'wu', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
     provinceRgb: [64, 150, 146],
-    note: '位于太湖南岸与天目山北麓之间，春秋为吴越西线拉锯走廊，战国楚春申君筑菰城设防。',
+    note: '位于太湖南岸与天目山北麓之间，春秋称乌程，为吴越西线拉锯走廊；战国楚春申君筑菰城设防。',
   },
   {
     id: 'city_zuili',
@@ -799,7 +874,51 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     provinceRgb: [52, 118, 108],
     note: '越国东海舟师与海防要邑，循姚江—曹娥江直通会稽，控扼宁绍平原东翼与杭州湾南口。',
   },
+  // ---- 南方百越（干越、瓯越、闽越）核心据点 ----
+  {
+    id: 'city_yuzhang',
+    name: '豫章',
+    modernRef: '江西南昌（古干越）',
+    lon: 115.86,
+    lat: 28.68,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 1.14,
+    factionByEra: { pingwang_dongqian: 'baiyue', sanjia_fenjin: 'baiyue', zhanguo_qixiong: 'chu' },
+    provinceRgb: [118, 142, 68],
+    note: '赣水下游与彭蠡泽（鄱阳湖）西南门户，春秋至战国前期为干越、扬越（百越）核心，楚悼王吴起南平百越后渐入楚境。',
+  },
+  {
+    id: 'city_dongou',
+    name: '东瓯',
+    modernRef: '浙江温州（瓯越）',
+    lon: 120.66,
+    lat: 28.00,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 1.10,
+    factionByEra: { pingwang_dongqian: 'baiyue', sanjia_fenjin: 'baiyue', zhanguo_qixiong: 'baiyue' },
+    provinceRgb: [136, 154, 74],
+    note: '瓯江下游百越（瓯越）重镇；前 306 年楚破越后，越王族南迁浙南与瓯越融合自立东瓯国，至秦汉方入版图。',
+  },
+  {
+    id: 'city_dongye',
+    name: '东冶',
+    modernRef: '福建福州（闽越）',
+    lon: 119.30,
+    lat: 26.08,
+    tier: 'medium',
+    scaleLevel: 1,
+    voronoiWeight: 1.16,
+    factionByEra: { pingwang_dongqian: 'baiyue', sanjia_fenjin: 'baiyue', zhanguo_qixiong: 'baiyue' },
+    provinceRgb: [104, 134, 62],
+    note: '武夷山以东闽江下游百越（闽越）都邑，依山面海自成格局，终战国之世独立于七雄之外。',
+  },
 ];
+
+export function getChokepointFaction(cp: Chokepoint, era: EraId): ChokepointFactionId {
+  return cp.factionByEra?.[era] ?? 'neutral';
+}
 
 export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
   {
@@ -808,8 +927,9 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     modernRef: '河南灵宝王垛村（秦关）',
     kind: 'mountain_pass',
     tier: 'large',
-    lon: 110.88,
-    lat: 34.67,
+    lon: 110.89,
+    lat: 34.56,
+    factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     controlsRouteId: 'route_xianyang_luoyi',
     note: '夹于黄河与崤山之间，“车不方轨，马不并辔”，关中东大门。',
   },
@@ -821,6 +941,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 110.61,
     lat: 33.63,
+    factionByEra: { pingwang_dongqian: 'neutral', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     controlsRouteId: 'route_xianyang_wancheng',
     note: '秦楚蓝田—丹江河谷险塞，秦出南阳必经此关。',
   },
@@ -831,7 +952,8 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     kind: 'mountain_pass',
     tier: 'medium',
     lon: 107.09,
-    lat: 34.34,
+    lat: 34.22,
+    factionByEra: { pingwang_dongqian: 'qin', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     controlsRouteId: 'route_yongcheng_hanzhong',
     note: '翻越秦岭入汉中之陈仓故道要隘。',
   },
@@ -843,6 +965,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 105.56,
     lat: 32.21,
+    factionByEra: { pingwang_dongqian: 'shu', sanjia_fenjin: 'shu', zhanguo_qixiong: 'qin' },
     controlsRouteId: 'route_hanzhong_chengdu',
     note: '金牛道（蜀道）天险，大巴山与剑门山脉唯一大军通道。',
   },
@@ -854,6 +977,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 114.01,
     lat: 38.03,
+    factionByEra: { pingwang_dongqian: 'beidi', sanjia_fenjin: 'zhao', zhanguo_qixiong: 'zhao' },
     controlsRouteId: 'route_jinyang_handan',
     note: '太行八陉之一，横穿太行山脉沟通晋阳与河北平原。',
   },
@@ -865,6 +989,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 116.09,
     lat: 40.27,
+    factionByEra: { pingwang_dongqian: 'yan', sanjia_fenjin: 'yan', zhanguo_qixiong: 'yan' },
     controlsRouteId: 'route_daijun_ji',
     note: '燕山军都陉天险，扼守燕国西北与代郡走廊。',
   },
@@ -876,6 +1001,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 113.21,
     lat: 34.84,
+    factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'zheng', zhanguo_qixiong: 'han' },
     controlsRouteId: 'route_luoyi_xinzheng',
     note: '成皋虎牢天险，北临黄河、南倚嵩山余脉，洛阳东面门户。',
   },
@@ -887,6 +1013,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'medium',
     lon: 110.24,
     lat: 34.81,
+    factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     note: '黄河大拐弯浮桥要津，锁控渭—河—汾水运干线。',
   },
   {
@@ -897,6 +1024,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'medium',
     lon: 111.244,
     lat: 34.807,
+    factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     note: '山西平陆南古黄河战略要津，扼守渭黄洛黄河漕运干线，亦为晋南通豫西古渡口。',
   },
   {
@@ -907,6 +1035,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'medium',
     lon: 114.05,
     lat: 31.83,
+    factionByEra: { pingwang_dongqian: 'neutral', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
     controlsRouteId: 'route_chenying_yingdu',
     note: '义阳三关之一，桐柏山与大别山之间进入江汉平原之锁钥。',
   },
@@ -918,6 +1047,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'medium',
     lon: 118.67,
     lat: 36.18,
+    factionByEra: { pingwang_dongqian: 'qi', sanjia_fenjin: 'qi', zhanguo_qixiong: 'qi' },
     controlsRouteId: 'route_linzi_ju',
     note: '齐长城南线第一雄关，扼沂蒙山脉南北孔道。',
   },
@@ -929,6 +1059,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     tier: 'large',
     lon: 110.725,
     lat: 30.976,
+    factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
     note: '楚国为防巴蜀顺江东下所建之三峡江防水塞。',
   },
   // ---- 江南吴越跨区要津与区内水塞 ----
@@ -941,6 +1072,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     scaleLevel: 1,
     lon: 119.474,
     lat: 32.225,
+    factionByEra: { pingwang_dongqian: 'wu', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
     note: '江淮寿春与邗沟南渡长江入江南吴越之第一门户要津。',
   },
   {
@@ -952,6 +1084,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     scaleLevel: 1,
     lon: 118.522,
     lat: 31.737,
+    factionByEra: { pingwang_dongqian: 'wu', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
     note: '长江下游江面最窄处之一，湘赣彭蠡东下入江南吴越之江防锁钥。',
   },
   {
@@ -963,6 +1096,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     scaleLevel: 2,
     lon: 120.75,
     lat: 30.98,
+    factionByEra: { pingwang_dongqian: 'yue', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
     controlsRouteId: 'route_gusu_zuili_land',
     note: '太湖东岸吴越分界陆路险塞，控扼吴越古道北段。',
   },
@@ -975,17 +1109,29 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     scaleLevel: 2,
     lon: 120.437,
     lat: 30.24,
+    factionByEra: { pingwang_dongqian: 'yue', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
     note: '横渡浙江（钱塘江）直逼会稽之关键水道津渡。',
   },
 ];
 
 export function getRouteDisplayName(
   route: RouteEdge,
-  settlementsById?: Record<string, Settlement>
+  settlementsById?: Record<string, Settlement>,
+  era?: EraId
 ): string {
   if (route.name && route.name.trim()) return route.name.trim();
-  const a = settlementsById?.[route.from]?.name ?? route.from.replace(/^city_/, '');
-  const b = settlementsById?.[route.to]?.name ?? route.to.replace(/^city_/, '');
+  const sFrom = settlementsById?.[route.from];
+  const sTo = settlementsById?.[route.to];
+  const a = sFrom
+    ? era
+      ? getSettlementDisplayName(sFrom, era)
+      : sFrom.name
+    : route.from.replace(/^city_/, '');
+  const b = sTo
+    ? era
+      ? getSettlementDisplayName(sTo, era)
+      : sTo.name
+    : route.to.replace(/^city_/, '');
   const suffix =
     route.routeType === 'river_way'
       ? '水道'
@@ -1024,19 +1170,26 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   // ================= 中原与三晋 =================
   { id: 'route_anyi_luoyi', name: '茅津古道', nameSource: 'historical', from: 'city_anyi', to: 'city_luoyi', routeType: 'official_road', chokepointIds: [], note: '经茅津渡连通河东晋南与周洛' },
   { id: 'route_anyi_luoyi_water', name: '河洛水道', nameSource: 'historical', from: 'city_anyi', to: 'city_luoyi', routeType: 'river_way', chokepointIds: [], note: '黄河晋南至洛阳段漕运' },
-  { id: 'route_anyi_jinyang', name: '汾河谷道', nameSource: 'historical', from: 'city_anyi', to: 'city_jinyang', routeType: 'official_road', chokepointIds: [], note: '循汾水纵谷贯通河东与晋阳主干道' },
+  { id: 'route_anyi_jiang', name: '河东汾浍官道', nameSource: 'geographic', from: 'city_anyi', to: 'city_jiang', routeType: 'official_road', chokepointIds: [], note: '晋南河东连接安邑与晋故都翼/绛之主官道' },
+  { id: 'route_jiang_jinyang', name: '汾河谷道', nameSource: 'historical', from: 'city_jiang', to: 'city_jinyang', routeType: 'official_road', chokepointIds: [], note: '循汾水纵谷北通大原晋阳主干道' },
+  { id: 'route_jiang_shangdang', name: '沁汾太岳山道', nameSource: 'geographic', from: 'city_jiang', to: 'city_shangdang', routeType: 'mountain_trail', chokepointIds: [], note: '由绛城越太岳山与沁水东攀上党高原' },
   { id: 'route_anyi_yewang', name: '轵关陉', nameSource: 'historical', from: 'city_anyi', to: 'city_yewang', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第一陉，穿王屋太行通河内' },
   { id: 'route_luoyi_xinzheng', name: '虎牢郑洛道', nameSource: 'historical', from: 'city_luoyi', to: 'city_xinzheng', routeType: 'official_road', chokepointIds: ['pass_hulao'], note: '经虎牢关沟通周洛与郑韩' },
+  { id: 'route_luoyi_yangzhai', name: '轘辕关道', nameSource: 'historical', from: 'city_luoyi', to: 'city_yangzhai', routeType: 'mountain_trail', chokepointIds: [], note: '越嵩山轘辕关连通洛邑与韩都阳翟（古栎邑）' },
   { id: 'route_luoyi_yewang', name: '孟津河内道', nameSource: 'historical', from: 'city_luoyi', to: 'city_yewang', routeType: 'official_road', chokepointIds: [], note: '北渡孟津通河内野王干道' },
   { id: 'route_luoyi_wancheng', name: '伊阙宛洛道', nameSource: 'historical', from: 'city_luoyi', to: 'city_wancheng', routeType: 'official_road', chokepointIds: [], note: '南出伊阙直下南阳宛城古道' },
   { id: 'route_yewang_shangdang', name: '太行陉', nameSource: 'historical', from: 'city_yewang', to: 'city_shangdang', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第二陉，上攀上党高原' },
   { id: 'route_yewang_daliang', name: '河内大梁道', nameSource: 'geographic', from: 'city_yewang', to: 'city_daliang', routeType: 'official_road', chokepointIds: [], note: '黄河北岸通大梁平原官道' },
-  { id: 'route_yewang_handan', name: '太行东麓大道', nameSource: 'geographic', from: 'city_yewang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '沿太行东麓北上邯郸南北干道' },
+  { id: 'route_yewang_zhaoge', name: '太行东麓河内道', nameSource: 'geographic', from: 'city_yewang', to: 'city_zhaoge', routeType: 'official_road', chokepointIds: [], note: '沿太行南东麓由河内温/野王东北通朝歌中牟' },
+  { id: 'route_zhaoge_handan', name: '淇漳冀南官道', nameSource: 'geographic', from: 'city_zhaoge', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '由朝歌中牟北渡漳水直抵邯郸之太行东麓干道' },
+  { id: 'route_zhaoge_puyang', name: '淇濮卫地官道', nameSource: 'geographic', from: 'city_zhaoge', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '横贯淇水与古黄河连接卫初都朝歌与新都帝丘濮阳' },
   { id: 'route_shangdang_jinyang', name: '上党晋阳道', nameSource: 'geographic', from: 'city_shangdang', to: 'city_jinyang', routeType: 'official_road', chokepointIds: [], note: '沁潞高原北通晋阳干道' },
   { id: 'route_shangdang_handan', name: '滏口陉', nameSource: 'historical', from: 'city_shangdang', to: 'city_handan', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第四陉，上党东出邯郸' },
   { id: 'route_xinzheng_daliang', name: '郑梁官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_daliang', routeType: 'official_road', chokepointIds: [], note: '新郑至大梁中原核心官道' },
-  { id: 'route_xinzheng_wancheng', name: '郑宛大道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_wancheng', routeType: 'official_road', chokepointIds: [], note: '循伏牛东麓南下南阳盆地' },
-  { id: 'route_xinzheng_chenying', name: '郑陈官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '沿颍水上游东南通陈郢' },
+  { id: 'route_xinzheng_yangzhai', name: '郑韩颍水官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_yangzhai', routeType: 'official_road', chokepointIds: [], note: '串联新郑与阳翟之郑韩腹心干道' },
+  { id: 'route_yangzhai_wancheng', name: '方城夏路', nameSource: 'historical', from: 'city_yangzhai', to: 'city_wancheng', routeType: 'official_road', chokepointIds: [], note: '《左传》方城古道，自阳翟南穿方城隘口直抵南阳宛城' },
+  { id: 'route_yangzhai_chenying', name: '颍川宛丘官道', nameSource: 'geographic', from: 'city_yangzhai', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '循颍水东南通陈都宛丘（陈郢）' },
+  { id: 'route_xinzheng_chenying', name: '郑陈官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '新郑东南经许昌通宛丘陈郢' },
 
   // 鸿沟运河—济水—古黄河水系（水陆双通）
   { id: 'route_daliang_suiyang', name: '梁宋官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_suiyang', routeType: 'official_road', chokepointIds: [], note: '魏大梁至宋睢阳中原大道' },
@@ -1045,7 +1198,7 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_puyang_handan', name: '卫赵平原道', nameSource: 'geographic', from: 'city_puyang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '濮阳北上邯郸黄淮—河北衔接干道' },
   { id: 'route_puyang_liaocheng', name: '卫齐河济道', nameSource: 'geographic', from: 'city_puyang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '濮阳东北通齐西聊城河济平原大道' },
   { id: 'route_daliang_liaocheng_water', name: '古济水漕道', nameSource: 'historical', from: 'city_daliang', to: 'city_liaocheng', routeType: 'river_way', chokepointIds: [], note: '古济水独流入海主漕运干线' },
-  { id: 'route_daliang_handan', name: '卫魏北上大道', nameSource: 'geographic', from: 'city_daliang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '大梁北上邯郸平原干道' },
+  { id: 'route_daliang_zhaoge', name: '延津朝歌官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_zhaoge', routeType: 'official_road', chokepointIds: [], note: '由大梁北渡古黄河延津直抵朝歌中牟' },
   { id: 'route_daliang_handan_water', name: '古黄河故道航线', nameSource: 'historical', from: 'city_daliang', to: 'city_handan', routeType: 'river_way', chokepointIds: [], note: '宿胥口北流古黄河下游水运' },
   { id: 'route_suiyang_chenying', name: '宋陈官道', nameSource: 'geographic', from: 'city_suiyang', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '豫东平原连通睢阳与陈郢官道' },
   { id: 'route_suiyang_chenying_water', name: '鸿沟—颍水漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_chenying', routeType: 'river_way', chokepointIds: [], note: '鸿沟南入颍水支流漕运干线' },
@@ -1090,8 +1243,10 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_shouchun_zhufang_land', name: '江淮京口官道', nameSource: 'geographic', scaleLevel: 1, from: 'city_shouchun', to: 'city_zhufang', routeType: 'official_road', chokepointIds: [], note: '寿春东南经京口渡越长江入朱方，为江淮通江南第一陆路门户' },
   { id: 'route_shouchun_zhufang_water', name: '邗沟—京口水道', nameSource: 'historical', scaleLevel: 1, from: 'city_shouchun', to: 'city_zhufang', routeType: 'river_way', chokepointIds: [], note: '《左传》前486年吴王夫差开邗沟沟通淮水与长江京口' },
 
-  { id: 'route_changsha_jinling_land', name: '湘赣采石陆道', nameSource: 'geographic', scaleLevel: 1, from: 'city_changsha', to: 'city_jinling', routeType: 'mountain_trail', chokepointIds: [], note: '经湘赣丘陵东北出采石矶直抵金陵，为湘南入江南陆路干道' },
-  { id: 'route_changsha_jinling_water', name: '彭蠡—长江采石水道', nameSource: 'historical', scaleLevel: 1, from: 'city_changsha', to: 'city_jinling', routeType: 'river_way', chokepointIds: [], note: '湘江—彭蠡泽—长江顺流过采石矶直抵金陵主航道' },
+  { id: 'route_changsha_yuzhang_land', name: '湘赣丘陵古道', nameSource: 'geographic', scaleLevel: 1, from: 'city_changsha', to: 'city_yuzhang', routeType: 'mountain_trail', chokepointIds: [], note: '越罗霄—幕阜丘陵连通长沙与赣水豫章（古干越）之湘赣陆道' },
+  { id: 'route_yingdu_yuzhang_water', name: '江汉—彭蠡水道', nameSource: 'historical', scaleLevel: 1, from: 'city_yingdu', to: 'city_yuzhang', routeType: 'river_way', chokepointIds: [], note: '长江中游顺流过彭蠡泽入赣水直抵豫章舟师航道' },
+  { id: 'route_yuzhang_jinling_land', name: '赣皖采石陆道', nameSource: 'geographic', scaleLevel: 1, from: 'city_yuzhang', to: 'city_jinling', routeType: 'mountain_trail', chokepointIds: [], note: '自豫章沿皖南丘陵东北出采石矶直抵金陵之赣皖干道' },
+  { id: 'route_yuzhang_jinling_water', name: '彭蠡—长江采石水道', nameSource: 'historical', scaleLevel: 1, from: 'city_yuzhang', to: 'city_jinling', routeType: 'river_way', chokepointIds: [], note: '赣水—彭蠡泽—长江顺流过采石矶直抵金陵主航道' },
 
   // 江南吴越主干廊道（一级常显，保证全景下干道连续贯通）
   { id: 'route_jinling_zhufang_land', name: '宁镇官道', nameSource: 'geographic', scaleLevel: 1, from: 'city_jinling', to: 'city_zhufang', routeType: 'official_road', chokepointIds: [], note: '沿宁镇丘陵北麓东通朱方京口，串联西门户与北门户' },
@@ -1119,6 +1274,12 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_wuxing_guling_land', name: '天目东麓古道', nameSource: 'geographic', scaleLevel: 2, from: 'city_wuxing', to: 'city_guling', routeType: 'mountain_trail', chokepointIds: [], note: '沿天目山东麓与苕溪谷地南通固陵，可绕开檇李防线' },
   { id: 'route_kuaiji_juzhang_land', name: '宁绍官道', nameSource: 'geographic', scaleLevel: 2, from: 'city_kuaiji', to: 'city_juzhang', routeType: 'official_road', chokepointIds: [], note: '循会稽山北麓东通句章之浙东主干陆道' },
   { id: 'route_kuaiji_juzhang_water', name: '曹娥江—姚江水道', nameSource: 'historical', scaleLevel: 2, from: 'city_kuaiji', to: 'city_juzhang', routeType: 'river_way', chokepointIds: [], note: '浙东运河前身，连通会稽与句章舟师良港' },
+
+  // ---- 东南百越（赣浙闽）山海廊道 ----
+  { id: 'route_kuaiji_dongou_land', name: '浙南瓯越山道', nameSource: 'geographic', scaleLevel: 1, from: 'city_kuaiji', to: 'city_dongou', routeType: 'mountain_trail', chokepointIds: [], note: '越会稽山与括苍山地南下瓯江东瓯之浙南古道' },
+  { id: 'route_yuzhang_dongou_land', name: '赣浙丘陵道', nameSource: 'geographic', scaleLevel: 1, from: 'city_yuzhang', to: 'city_dongou', routeType: 'mountain_trail', chokepointIds: [], note: '自赣东北穿怀玉—仙霞岭丘陵东通瓯越古道' },
+  { id: 'route_dongou_dongye_land', name: '瓯闽沿海古道', nameSource: 'geographic', scaleLevel: 1, from: 'city_dongou', to: 'city_dongye', routeType: 'mountain_trail', chokepointIds: [], note: '循浙南闽东滨海山谷串联东瓯与闽越东冶' },
+  { id: 'route_yuzhang_dongye_land', name: '武夷闽赣古道', nameSource: 'geographic', scaleLevel: 1, from: 'city_yuzhang', to: 'city_dongye', routeType: 'mountain_trail', chokepointIds: [], note: '穿武夷山隘沟通赣鄱与闽江下游东冶之百越通道' },
 ];
 
 export const RIVERS: LinearFeature[] = [
@@ -1154,7 +1315,8 @@ export const RIVERS: LinearFeature[] = [
       [110.37, 35.20],
       [110.19, 34.76],
       [110.34, 34.61],
-      [110.70, 34.64],
+      [110.68, 34.71],
+      [110.94, 34.76],
       [111.27, 34.82],
       [111.66, 35.00],
       [112.17, 35.00],
@@ -1204,7 +1366,8 @@ export const RIVERS: LinearFeature[] = [
       [110.37, 35.20],
       [110.19, 34.76],
       [110.34, 34.61],
-      [110.70, 34.64],
+      [110.68, 34.71],
+      [110.94, 34.76],
       [111.27, 34.82],
       [111.66, 35.00],
       [112.17, 35.00],
@@ -1694,6 +1857,81 @@ export const RIVERS: LinearFeature[] = [
       [121.66, 29.94],
     ],
   },
+  // ---- 三切片重大史事河谷水系（赵灭代 / 长平之战 / 秦出武关 / 楚西黔中） ----
+  {
+    id: 'river_sanggan',
+    name: '桑干河',
+    kind: 'river',
+    widthKm: 7,
+    barrierStrength: 0.42,
+    points: [
+      [112.88, 39.52],
+      [113.72, 39.84],
+      [114.58, 39.96],
+      [115.38, 40.24],
+      [115.86, 40.06],
+      [116.22, 39.86],
+    ],
+  },
+  {
+    id: 'river_hutuo',
+    name: '滹沱河',
+    kind: 'river',
+    widthKm: 7,
+    barrierStrength: 0.42,
+    points: [
+      [113.38, 38.92],
+      [112.92, 38.52],
+      [113.52, 38.28],
+      [114.18, 38.18],
+      [114.86, 38.15],
+      [115.55, 38.22],
+      [116.17, 38.25],
+    ],
+  },
+  {
+    id: 'river_qinshui',
+    name: '沁水',
+    kind: 'river',
+    widthKm: 6.5,
+    barrierStrength: 0.38,
+    points: [
+      [112.32, 36.68],
+      [112.26, 36.18],
+      [112.34, 35.68],
+      [112.58, 35.28],
+      [112.95, 35.09],
+      [113.18, 35.02],
+    ],
+  },
+  {
+    id: 'river_danjiang',
+    name: '丹江',
+    kind: 'river',
+    widthKm: 6.5,
+    barrierStrength: 0.38,
+    points: [
+      [109.95, 33.86],
+      [110.52, 33.58],
+      [111.08, 33.2],
+      [111.44, 32.82],
+      [111.54, 32.48],
+    ],
+  },
+  {
+    id: 'river_yuan',
+    name: '沅水',
+    kind: 'river',
+    widthKm: 9,
+    barrierStrength: 0.48,
+    points: [
+      [109.78, 27.65],
+      [110.35, 28.18],
+      [110.95, 28.58],
+      [111.62, 28.92],
+      [112.22, 29.02],
+    ],
+  },
 ];
 
 export const MOUNTAIN_RIDGES: LinearFeature[] = [
@@ -1876,15 +2114,346 @@ export const MOUNTAIN_RIDGES: LinearFeature[] = [
       [121.48, 29.62],
     ],
   },
+  // ---- 三切片史实锚定名山（平王东迁 / 三家分晋 / 战国七雄） ----
+  {
+    id: 'mtn_yinshan',
+    name: '阴山山脉',
+    kind: 'mountain',
+    widthKm: 48,
+    barrierStrength: 0.78,
+    points: [
+      [107.35, 41.05],
+      [108.95, 41.18],
+      [110.55, 41.22],
+      [112.25, 41.02],
+    ],
+  },
+  {
+    id: 'mtn_qishan_longshan',
+    name: '岐山·陇山',
+    kind: 'mountain',
+    widthKm: 42,
+    barrierStrength: 0.72,
+    points: [
+      [106.28, 35.58],
+      [106.68, 35.02],
+      [107.18, 34.68],
+      [107.68, 34.56],
+    ],
+  },
+  {
+    id: 'mtn_zhongtiao',
+    name: '中条·王屋山',
+    kind: 'mountain',
+    widthKm: 32,
+    barrierStrength: 0.68,
+    points: [
+      [110.52, 34.86],
+      [111.35, 34.96],
+      [112.18, 35.16],
+    ],
+  },
+  {
+    id: 'mtn_gouzhu',
+    name: '勾注·恒山',
+    kind: 'mountain',
+    widthKm: 40,
+    barrierStrength: 0.78,
+    points: [
+      [112.62, 39.12],
+      [113.45, 39.42],
+      [114.22, 39.58],
+    ],
+  },
+  {
+    id: 'mtn_tongbai',
+    name: '桐柏山',
+    kind: 'mountain',
+    widthKm: 34,
+    barrierStrength: 0.62,
+    points: [
+      [113.12, 32.56],
+      [113.68, 32.28],
+      [114.22, 31.92],
+    ],
+  },
+  {
+    id: 'mtn_minshan',
+    name: '岷山',
+    kind: 'mountain',
+    widthKm: 52,
+    barrierStrength: 0.92,
+    points: [
+      [103.52, 32.68],
+      [103.42, 31.78],
+      [103.22, 30.92],
+    ],
+  },
+  {
+    id: 'mtn_jingshan',
+    name: '荆山',
+    kind: 'mountain',
+    scaleLevel: 2,
+    widthKm: 32,
+    barrierStrength: 0.65,
+    points: [
+      [110.95, 31.92],
+      [111.35, 31.48],
+      [111.68, 31.12],
+    ],
+  },
+  {
+    id: 'mtn_songshan',
+    name: '嵩山',
+    kind: 'mountain',
+    scaleLevel: 2,
+    widthKm: 26,
+    barrierStrength: 0.56,
+    points: [
+      [112.82, 34.52],
+      [113.06, 34.48],
+      [113.3, 34.42],
+    ],
+  },
+  {
+    id: 'mtn_lishan',
+    name: '骊山',
+    kind: 'mountain',
+    scaleLevel: 2,
+    widthKm: 18,
+    barrierStrength: 0.42,
+    points: [
+      [109.16, 34.33],
+      [109.28, 34.35],
+      [109.42, 34.36],
+    ],
+  },
+];
+
+export const HISTORICAL_HYDRAULICS: HydraulicLandmark[] = [
+  {
+    id: 'hydraulic_shaopi',
+    name: '芍陂（安丰塘）',
+    shortLabel: '芍陂',
+    lon: 116.75,
+    lat: 32.34,
+    builtPeriod: '约前 600 年（春秋楚庄王）',
+    builder: '楚令尹 孙叔敖',
+    activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'],
+    note: '《淮南子》《水经注》载孙叔敖引淠水筑陂蓄灌，奠定楚国江淮粮仓之基。',
+  },
+  {
+    id: 'hydraulic_zhangshui_12',
+    name: '引漳十二渠（西门豹渠）',
+    shortLabel: '引漳十二渠',
+    lon: 114.44,
+    lat: 36.32,
+    builtPeriod: '约前 422—前 400 年（魏文侯）',
+    builder: '邺令 西门豹（李悝变法同期）',
+    activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'],
+    note: '《史记·滑稽列传》载西门豹治邺引漳水灌田，与李悝变法共铸战国初魏国霸业。',
+  },
 ];
 
 export const MARSH_ZONES: MarshZone[] = [
-  { id: 'marsh_yunmeng', name: '云梦泽', paleoOnly: true, lon: 113.15, lat: 30.18, rx: 1.05, ry: 0.52, angleDeg: -14 },
-  { id: 'marsh_pengli', name: '彭蠡泽（鄱阳）', paleoOnly: false, lon: 116.35, lat: 29.02, rx: 0.42, ry: 0.56, angleDeg: 10 },
-  { id: 'marsh_daye', name: '大野泽', paleoOnly: true, lon: 116.12, lat: 35.42, rx: 0.52, ry: 0.34, angleDeg: 18 },
-  { id: 'marsh_julu', name: '大陆泽', paleoOnly: true, lon: 115.05, lat: 37.35, rx: 0.42, ry: 0.38, angleDeg: 12 },
-  { id: 'lake_taihu', name: '具区（太湖）', paleoOnly: false, lon: 120.18, lat: 31.20, rx: 0.32, ry: 0.27, angleDeg: 0 },
-  { id: 'lake_jianhu', name: '鉴湖水泽', scaleLevel: 2, paleoOnly: false, lon: 120.52, lat: 29.95, rx: 0.20, ry: 0.09, angleDeg: 8 },
+  {
+    id: 'marsh_yunmeng',
+    name: '云梦泽',
+    kind: 'marsh',
+    paleoOnly: true,
+    lon: 113.18,
+    lat: 30.22,
+    polygon: [
+      [112.48, 30.44],
+      [112.68, 30.6],
+      [112.96, 30.58],
+      [113.16, 30.44],
+      [113.42, 30.56],
+      [113.74, 30.52],
+      [114.04, 30.46],
+      [113.94, 30.24],
+      [113.76, 30.06],
+      [113.54, 29.88],
+      [113.3, 29.96],
+      [113.06, 29.84],
+      [112.82, 29.96],
+      [112.66, 30.14],
+      [112.52, 30.26],
+    ],
+  },
+  {
+    id: 'lake_dongting',
+    name: '古洞庭湖',
+    kind: 'lake',
+    paleoOnly: false,
+    lon: 112.78,
+    lat: 29.18,
+    polygon: [
+      [113.12, 29.52],
+      [113.21, 29.4],
+      [113.12, 29.22],
+      [112.98, 29.08],
+      [112.96, 28.86],
+      [112.8, 28.8],
+      [112.64, 28.92],
+      [112.42, 28.84],
+      [112.16, 28.96],
+      [112.24, 29.16],
+      [112.46, 29.24],
+      [112.66, 29.4],
+      [112.9, 29.46],
+    ],
+  },
+  {
+    id: 'marsh_pengli',
+    name: '彭蠡泽（鄱阳）',
+    kind: 'lake',
+    paleoOnly: false,
+    lon: 116.32,
+    lat: 29.04,
+    polygon: [
+      [116.14, 29.63],
+      [116.25, 29.64],
+      [116.27, 29.42],
+      [116.44, 29.32],
+      [116.66, 29.18],
+      [116.72, 28.96],
+      [116.58, 28.82],
+      [116.62, 28.66],
+      [116.38, 28.6],
+      [116.16, 28.72],
+      [116.0, 28.88],
+      [115.96, 29.1],
+      [116.08, 29.28],
+      [116.11, 29.46],
+    ],
+  },
+  {
+    id: 'lake_chaohu',
+    name: '巢湖',
+    kind: 'lake',
+    paleoOnly: false,
+    lon: 117.54,
+    lat: 31.58,
+    polygon: [
+      [117.24, 31.62],
+      [117.34, 31.73],
+      [117.5, 31.71],
+      [117.58, 31.64],
+      [117.74, 31.66],
+      [117.86, 31.58],
+      [117.78, 31.48],
+      [117.6, 31.45],
+      [117.46, 31.5],
+      [117.32, 31.46],
+      [117.22, 31.53],
+    ],
+  },
+  {
+    id: 'marsh_xingze',
+    name: '荥泽',
+    kind: 'marsh',
+    paleoOnly: true,
+    lon: 113.76,
+    lat: 34.89,
+    polygon: [
+      [113.48, 34.92],
+      [113.62, 35.01],
+      [113.84, 35.02],
+      [114.04, 34.95],
+      [114.08, 34.84],
+      [113.92, 34.79],
+      [113.76, 34.82],
+      [113.6, 34.77],
+      [113.46, 34.83],
+    ],
+  },
+  {
+    id: 'marsh_daye',
+    name: '大野泽',
+    kind: 'marsh',
+    paleoOnly: true,
+    lon: 116.16,
+    lat: 35.48,
+    polygon: [
+      [115.86, 35.22],
+      [115.82, 35.42],
+      [115.96, 35.62],
+      [116.14, 35.8],
+      [116.36, 35.84],
+      [116.46, 35.68],
+      [116.36, 35.5],
+      [116.48, 35.34],
+      [116.34, 35.16],
+      [116.12, 35.12],
+      [115.98, 35.19],
+    ],
+  },
+  {
+    id: 'marsh_julu',
+    name: '大陆泽',
+    kind: 'marsh',
+    paleoOnly: true,
+    lon: 115.08,
+    lat: 37.4,
+    polygon: [
+      [114.84, 37.06],
+      [114.78, 37.24],
+      [114.9, 37.4],
+      [114.82, 37.6],
+      [114.98, 37.78],
+      [115.22, 37.76],
+      [115.36, 37.6],
+      [115.24, 37.42],
+      [115.34, 37.22],
+      [115.2, 37.04],
+      [115.02, 36.98],
+    ],
+  },
+  {
+    id: 'lake_taihu',
+    name: '具区（太湖）',
+    kind: 'lake',
+    paleoOnly: false,
+    lon: 120.16,
+    lat: 31.22,
+    polygon: [
+      [119.92, 31.32],
+      [120.04, 31.46],
+      [120.12, 31.44],
+      [120.14, 31.38],
+      [120.22, 31.49],
+      [120.32, 31.46],
+      [120.34, 31.34],
+      [120.44, 31.26],
+      [120.38, 31.16],
+      [120.48, 31.06],
+      [120.4, 30.98],
+      [120.22, 30.96],
+      [120.02, 30.99],
+      [119.9, 31.1],
+      [119.87, 31.22],
+    ],
+  },
+  {
+    id: 'lake_jianhu',
+    name: '鉴湖水泽',
+    kind: 'lake',
+    scaleLevel: 2,
+    paleoOnly: false,
+    lon: 120.5,
+    lat: 29.91,
+    polygon: [
+      [120.28, 29.94],
+      [120.42, 29.97],
+      [120.56, 29.96],
+      [120.72, 29.95],
+      [120.75, 29.89],
+      [120.62, 29.86],
+      [120.46, 29.87],
+      [120.32, 29.89],
+    ],
+  },
 ];
 
 export const GEO_REGION_DETAIL_VIEWS: Partial<

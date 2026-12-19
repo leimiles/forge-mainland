@@ -5,6 +5,7 @@ import {
   FACTIONS,
   GEO_REGIONS,
   getRouteDisplayName,
+  getSettlementDisplayName,
   getSettlementGeoRegionId,
   inferGeoRegionFromLonLat,
 } from '../data/warringStatesData';
@@ -375,7 +376,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         route,
         worldPts,
         segments: [{ pts: worldPts, color: WATERWAY_HEX }],
-        displayName: getRouteDisplayName(route, settlementsById),
+        displayName: getRouteDisplayName(route, settlementsById, era),
         ...anchor,
         ...bounds,
       });
@@ -480,14 +481,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         route,
         worldPts,
         segments,
-        displayName: getRouteDisplayName(route, settlementsById),
+        displayName: getRouteDisplayName(route, settlementsById, era),
         ...anchor,
         ...bounds,
       });
     }
 
     return items;
-  }, [routes, routePaths, settlementsById, dem, config]);
+  }, [routes, routePaths, settlementsById, dem, config, era]);
 
   // Coastline-clipped rivers pre-projected to world coordinates
   const clippedRivers = useMemo<ClippedRiverRenderItem[]>(() => {
@@ -655,22 +656,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
 
     const results: FactionLabelItem[] = [];
+    const UNIFORM_FACTION_FONT_SIZE = 15.5;
     for (const [fid, comp] of bestByFaction.entries()) {
       if (comp.count < 40) continue;
       const gx = comp.sumX / comp.count;
       const gy = comp.sumY / comp.count;
       const wx = (gx / (width - 1)) * WORLD_W;
       const wy = (gy / (height - 1)) * WORLD_H;
-      const spanPx = ((comp.maxX - comp.minX) / width) * WORLD_W;
-      const sizeFromArea = Math.sqrt(comp.count) * 0.42;
-      const fontSize = Math.max(13, Math.min(27, Math.min(sizeFromArea, spanPx * 0.32)));
       const info = FACTIONS[fid];
       results.push({
         factionId: fid,
         name: info.name,
         x: wx,
         y: wy,
-        fontSize,
+        fontSize: UNIFORM_FACTION_FONT_SIZE,
         color: info.textColor,
       });
     }
@@ -1788,7 +1787,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           {toolMode === 'add_chokepoint' && '点击水路航道自动吸附放置津渡，点击其余陆地位置放置关隘'}
           {toolMode === 'connect_route' &&
             (connectStartId
-              ? `已选「${settlementsById[connectStartId]?.name}」：请点击绿环标出的相邻辖区城池建路/断路（禁止跨区直连）`
+              ? `已选「${settlementsById[connectStartId] ? getSettlementDisplayName(settlementsById[connectStartId], era) : ''}」：请点击绿环标出的相邻辖区城池建路/断路（禁止跨区直连）`
               : '点击起点城池：按 SLG 拓扑规范，仅支持相邻辖区之间自动沿真实地形寻路建道')}
         </div>
       )}

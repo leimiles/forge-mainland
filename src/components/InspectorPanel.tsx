@@ -10,12 +10,17 @@ import {
   ERA_METADATA,
   FACTIONS,
   GEO_REGIONS,
+  getChokepointFaction,
   getRouteDisplayName,
+  getSettlementDisplayName,
   getSettlementGeoRegionId,
   HISTORICAL_BOOKMARKS,
 } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
-import { getTierCameraFocusZoom } from '../engine/vectorOverlayRenderer';
+import {
+  getChokepointCameraFocusZoom,
+  getTierCameraFocusZoom,
+} from '../engine/vectorOverlayRenderer';
 import {
   computeRouteMetrics,
   getFordsLockingWaterway,
@@ -24,6 +29,7 @@ import {
 import {
   BorderType,
   Chokepoint,
+  ChokepointFactionId,
   ChokepointKind,
   ChokepointTier,
   DEMGrid,
@@ -130,12 +136,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   // Faction inspector collapsible sections (all collapsed by default)
   const [factionEventsOpen, setFactionEventsOpen] = useState(false);
   const [factionCitiesOpen, setFactionCitiesOpen] = useState(false);
+  const [factionChokepointsOpen, setFactionChokepointsOpen] = useState(false);
   const [factionNeighborsOpen, setFactionNeighborsOpen] = useState(false);
 
   const selectedKey = selected ? `${selected.kind}:${selected.id}` : 'none';
   useEffect(() => {
     setFactionEventsOpen(false);
     setFactionCitiesOpen(false);
+    setFactionChokepointsOpen(false);
     setFactionNeighborsOpen(false);
   }, [selectedKey, era]);
 
@@ -247,6 +255,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         };
         return tierRank[a.tier] - tierRank[b.tier];
       });
+    const memberChokepoints = chokepoints.filter((c) => getChokepointFaction(c, era) === faction.id);
 
     const totalMapArea = Object.values(voronoi.statsById).reduce(
       (sum, st) => sum + st.areaKm2Approx,
@@ -510,7 +519,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
                     >
                       <div className="min-w-0">
-                        <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                        <span className="text-[#E6EDF3] font-medium">
+                          {getSettlementDisplayName(s, era)}
+                        </span>
                         <span className="text-[10px] text-[#7D8FA6] ml-1.5">
                           {TIER_LABELS[s.tier]} · {GEO_REGIONS[rid].name}
                         </span>
@@ -521,6 +532,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            ))}
+        </div>
+
+        {/* Controlled Chokepoints (Collapsible, default collapsed) */}
+        <div className="border-t border-[#202B3A] pt-3.5 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => setFactionChokepointsOpen((v) => !v)}
+            className="w-full flex items-center justify-between py-0.5 text-xs font-medium text-[#94A3B8] hover:text-[#E6EDF3] transition-colors cursor-pointer"
+          >
+            <span>
+              本时期所辖关隘津渡
+              <span className="font-mono tabular-nums text-[11px] text-[#64748B] ml-1.5">
+                ({memberChokepoints.length})
+              </span>
+            </span>
+            {factionChokepointsOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[#7D8FA6]" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[#7D8FA6]" />
+            )}
+          </button>
+          {factionChokepointsOpen &&
+            (memberChokepoints.length === 0 ? (
+              <div className="text-[11px] text-[#64748B]">当前剧本切片中该势力无所辖关津。</div>
+            ) : (
+              <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+                {memberChokepoints.map((cp) => (
+                  <button
+                    key={cp.id}
+                    type="button"
+                    onClick={() => {
+                      onSelect({ kind: 'chokepoint', id: cp.id });
+                      onJumpCamera(cp.lon, cp.lat, getChokepointCameraFocusZoom(cp.tier));
+                    }}
+                    className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="inline-block w-2 h-2 rotate-45 shrink-0"
+                        style={{
+                          backgroundColor: cp.kind === 'river_ford' ? '#38BDF8' : '#E07A5F',
+                        }}
+                      />
+                      <span className="text-[#E6EDF3] font-medium truncate">{cp.name}</span>
+                    </div>
+                    <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                      {CHOKEPOINT_TIER_LABELS[cp.tier ?? 'medium']}
+                      {CHOKEPOINT_LABELS[cp.kind]}
+                    </span>
+                  </button>
+                ))}
               </div>
             ))}
         </div>
@@ -780,7 +844,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
               >
                 <div className="min-w-0">
-                  <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                  <span className="text-[#E6EDF3] font-medium">
+                    {getSettlementDisplayName(s, era)}
+                  </span>
                   <span className="text-[10px] text-[#7D8FA6] ml-1.5">{TIER_LABELS[s.tier]}</span>
                 </div>
                 <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
@@ -820,6 +886,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const stats = voronoi.statsById[st.id];
     const elev = sampleElevationAt(dem, st.lon, st.lat);
     const activeFaction = st.factionByEra[era];
+    const displayName = getSettlementDisplayName(st, era);
 
     return (
       <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
@@ -828,7 +895,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="text-[11px] text-[#8B9BB0]">
               {TIER_LABELS[st.tier]} · <span className="font-mono">{st.id}</span>
             </div>
-            <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{st.name}</h2>
+            <div className="flex items-baseline gap-2 mt-0.5">
+              <h2 className="text-base font-semibold text-[#E6EDF3]">{displayName}</h2>
+              {displayName !== st.name && (
+                <span className="text-[11px] text-[#7D8FA6]">战国通名：{st.name}</span>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -844,11 +916,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div className="flex flex-col gap-3 text-xs">
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">古地名</span>
+              <span className="text-[#8B9BB0]">当期古地名</span>
               <input
                 type="text"
-                value={st.name}
-                onChange={(e) => onUpdateSettlement(st.id, { name: e.target.value })}
+                value={displayName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (st.nameByEra) {
+                    onUpdateSettlement(st.id, {
+                      nameByEra: { ...st.nameByEra, [era]: val },
+                    });
+                  } else {
+                    onUpdateSettlement(st.id, { name: val });
+                  }
+                }}
                 className="px-2.5 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
               />
             </label>
@@ -1060,7 +1141,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     className="py-2 flex items-center justify-between text-left hover:bg-[#172130] px-1 transition-colors cursor-pointer"
                   >
                     <div>
-                      <span className="text-[#E6EDF3] font-medium">{neighbor.name}</span>
+                      <span className="text-[#E6EDF3] font-medium">
+                        {getSettlementDisplayName(neighbor, era)}
+                      </span>
                       <span className="text-[#64748B] mx-1.5">·</span>
                       <span
                         className={
@@ -1182,6 +1265,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             LOD 显示策略：{CHOKEPOINT_TIER_LOD_HINTS[cpTier]}
           </div>
 
+          {(() => {
+            const cpFaction = getChokepointFaction(cp, era);
+            const activeIds = ERA_ACTIVE_FACTIONS[era];
+            const factionOptions: FactionId[] =
+              cpFaction !== 'neutral' && !activeIds.includes(cpFaction)
+                ? [...activeIds, cpFaction]
+                : activeIds;
+            const currentByEra: Record<EraId, ChokepointFactionId> = cp.factionByEra ?? {
+              pingwang_dongqian: 'neutral',
+              sanjia_fenjin: 'neutral',
+              zhanguo_qixiong: 'neutral',
+            };
+            return (
+              <label className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#8B9BB0]">当前时期势力归属</span>
+                  {cpFaction !== 'neutral' && (
+                    <button
+                      type="button"
+                      onClick={() => onSelect({ kind: 'faction', id: cpFaction })}
+                      className="text-[10px] text-[#D99B26] hover:text-[#F5D38E] cursor-pointer"
+                    >
+                      势力概况
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={cpFaction}
+                  title={`按「${ERA_METADATA[era].label} (${ERA_METADATA[era].year})」史实存续势力过滤`}
+                  onChange={(e) =>
+                    onUpdateChokepoint(cp.id, {
+                      factionByEra: {
+                        ...currentByEra,
+                        [era]: e.target.value as ChokepointFactionId,
+                      },
+                    })
+                  }
+                  className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+                >
+                  <option value="neutral">中立 / 无主</option>
+                  {factionOptions.map((fid) => {
+                    const f = FACTIONS[fid];
+                    return (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            );
+          })()}
+
           <label className="flex flex-col gap-1">
             <span className="text-[#8B9BB0]">今地考据</span>
             <input
@@ -1254,10 +1390,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
                       >
                         <span className="text-[#38BDF8] font-medium truncate">
-                          {getRouteDisplayName(r, settlementsById)}
+                          {getRouteDisplayName(r, settlementsById, era)}
                         </span>
                         <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
-                          {a?.name ?? ''} ⇄ {b?.name ?? ''}
+                          {a ? getSettlementDisplayName(a, era) : ''} ⇄{' '}
+                          {b ? getSettlementDisplayName(b, era) : ''}
                         </span>
                       </button>
                     );
@@ -1286,7 +1423,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   if (!a || !b) return null;
                   return (
                     <option key={r.id} value={r.id}>
-                      {getRouteDisplayName(r, settlementsById)}（{a.name} ⇄ {b.name}）
+                      {getRouteDisplayName(r, settlementsById, era)}（
+                      {getSettlementDisplayName(a, era)} ⇄ {getSettlementDisplayName(b, era)}）
                     </option>
                   );
                 })}
@@ -1318,7 +1456,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const landTwin = pairRoutes.find((r) => r.routeType !== 'river_way');
   const waterTwin = pairRoutes.find((r) => r.routeType === 'river_way');
 
-  const displayRouteName = getRouteDisplayName(route, settlementsById);
+  const displayRouteName = getRouteDisplayName(route, settlementsById, era);
   const nameSourceLabel = route.nameSource === 'historical' ? '史籍专名' : '地理通名';
 
   return (
@@ -1335,7 +1473,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {displayRouteName}
           </h2>
           <div className="text-xs text-[#7D8FA6] mt-0.5">
-            {fromS?.name} ⇄ {toS?.name} · <span className="font-mono text-[11px]">{route.id}</span>
+            {fromS ? getSettlementDisplayName(fromS, era) : ''} ⇄{' '}
+            {toS ? getSettlementDisplayName(toS, era) : ''} ·{' '}
+            <span className="font-mono text-[11px]">{route.id}</span>
           </div>
         </div>
         <button

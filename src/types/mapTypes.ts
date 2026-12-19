@@ -22,7 +22,8 @@ export type FactionId =
   | 'beidi'
   | 'donghu'
   | 'dongyi'
-  | 'xiongnu';
+  | 'xiongnu'
+  | 'baiyue';
 
 export type GeoRegionId =
   | 'guanzhong'
@@ -99,6 +100,7 @@ export interface GeoRegionDetail {
 export interface Settlement {
   id: string;
   name: string;
+  nameByEra?: Partial<Record<EraId, string>>;
   modernRef: string;
   lon: number;
   lat: number;
@@ -110,6 +112,8 @@ export interface Settlement {
   note?: string;
 }
 
+export type ChokepointFactionId = FactionId | 'neutral';
+
 export interface Chokepoint {
   id: string;
   name: string;
@@ -119,6 +123,7 @@ export interface Chokepoint {
   scaleLevel?: 1 | 2;
   lon: number;
   lat: number;
+  factionByEra?: Record<EraId, ChokepointFactionId>;
   controlsRouteId?: string;
   note?: string;
 }
@@ -152,13 +157,24 @@ export interface LinearFeature {
 export interface MarshZone {
   id: string;
   name: string;
+  kind: 'lake' | 'marsh';
   scaleLevel?: 1 | 2;
   paleoOnly: boolean;
   lon: number;
   lat: number;
-  rx: number;
-  ry: number;
-  angleDeg: number;
+  polygon: [number, number][]; // authentic closed-loop shoreline vertices [lon, lat][]
+}
+
+export interface HydraulicLandmark {
+  id: string;
+  name: string;
+  shortLabel: string;
+  lon: number;
+  lat: number;
+  builtPeriod: string;
+  builder: string;
+  activeEras: EraId[];
+  note: string;
 }
 
 export interface VoronoiConfig {

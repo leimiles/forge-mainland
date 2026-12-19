@@ -1,7 +1,10 @@
 import {
   CHINA_BOUNDS,
   FACTIONS,
+  getChokepointFaction,
+  getSettlementDisplayName,
   getSettlementGeoRegionId,
+  HISTORICAL_HYDRAULICS,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
 } from '../data/warringStatesData';
@@ -252,6 +255,54 @@ function appendPolylineToPath(path: Path2D, pts: [number, number][]) {
   for (let i = 1; i < pts.length; i++) {
     path.lineTo(pts[i][0], pts[i][1]);
   }
+}
+
+interface CachedMarshShape {
+  path: Path2D;
+  minWx: number;
+  maxWx: number;
+  minWy: number;
+  maxWy: number;
+}
+
+const marshShapeCache = new Map<string, CachedMarshShape>();
+
+function getMarshWorldShape(id: string, polygon: [number, number][]): CachedMarshShape {
+  const cached = marshShapeCache.get(id);
+  if (cached) return cached;
+
+  const wPts = polygon.map(([lon, lat]) => lonLatToWorld(lon, lat));
+  let minWx = Infinity;
+  let maxWx = -Infinity;
+  let minWy = Infinity;
+  let maxWy = -Infinity;
+  for (const [wx, wy] of wPts) {
+    if (wx < minWx) minWx = wx;
+    if (wx > maxWx) maxWx = wx;
+    if (wy < minWy) minWy = wy;
+    if (wy > maxWy) maxWy = wy;
+  }
+
+  const path = new Path2D();
+  const n = wPts.length;
+  if (n >= 3) {
+    // Smooth closed organic shoreline via midpoint quadratic spline
+    const startX = (wPts[n - 1][0] + wPts[0][0]) * 0.5;
+    const startY = (wPts[n - 1][1] + wPts[0][1]) * 0.5;
+    path.moveTo(startX, startY);
+    for (let i = 0; i < n; i++) {
+      const curr = wPts[i];
+      const next = wPts[(i + 1) % n];
+      const midX = (curr[0] + next[0]) * 0.5;
+      const midY = (curr[1] + next[1]) * 0.5;
+      path.quadraticCurveTo(curr[0], curr[1], midX, midY);
+    }
+    path.closePath();
+  }
+
+  const entry: CachedMarshShape = { path, minWx, maxWx, minWy, maxWy };
+  marshShapeCache.set(id, entry);
+  return entry;
 }
 
 /**
@@ -678,8 +729,39 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     ctx.stroke(batchedPaths.coastPath);
   }
 
-  // 3. Rivers (batched into 3-6 Path2D strokes)
+  // 3. Rivers & Ancient Lakes / Marshes (world-space Path2D pass, drawn cleanly below strategic routes)
   if (layers.rivers) {
+    // 3a. Authentic irregular lake & marsh shoreline polygons
+    for (const m of MARSH_ZONES) {
+      if (m.paleoOnly && !config.usePaleoGeography) continue;
+      if ((m.scaleLevel ?? 1) === 2 && detailFade <= 0.01) continue;
+      const mAlpha = (m.scaleLevel ?? 1) === 2 ? detailFade : 1;
+      const shape = getMarshWorldShape(m.id, m.polygon);
+      const sx0 = panX + shape.minWx * scale;
+      const sx1 = panX + shape.maxWx * scale;
+      const sy0 = panY + shape.minWy * scale;
+      const sy1 = panY + shape.maxWy * scale;
+      if (sx1 < -30 || sx0 > viewportW + 30 || sy1 < -30 || sy0 > viewportH + 30) {
+        continue;
+      }
+
+      const isLake = m.kind === 'lake';
+      ctx.globalAlpha = mAlpha;
+      ctx.fillStyle = isLake ? 'rgba(20, 82, 114, 0.54)' : 'rgba(27, 94, 118, 0.38)';
+      ctx.fill(shape.path);
+
+      ctx.strokeStyle = isLake ? 'rgba(92, 182, 222, 0.72)' : 'rgba(84, 168, 202, 0.58)';
+      ctx.lineWidth = (isLake ? 0.95 : 0.85) * k * invScale;
+      if (isLake) {
+        ctx.setLineDash([]);
+      } else {
+        ctx.setLineDash([3.0 * k * invScale, 2.5 * k * invScale]);
+      }
+      ctx.stroke(shape.path);
+    }
+    ctx.setLineDash([]);
+
+    // 3b. Rivers (batched into 3-6 Path2D strokes)
     for (const rb of batchedPaths.riverBatches) {
       if (rb.scaleLevel === 2 && detailFade <= 0.01) continue;
       ctx.globalAlpha = rb.scaleLevel === 2 ? rb.alpha * detailFade : rb.alpha;
@@ -810,7 +892,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
   // SCREEN-SPACE MARKERS & CACHED RETINA SPRITE LABELS (<0.5ms total!)
   // ============================================================================
 
-  // 6. Ancient Marshes & Lakes (ellipses + cached labels)
+  // 6. Ancient Marshes & Lakes Labels (cached Retina sprites; shoreline polygons drawn in world-space pass 3a)
   if (layers.rivers) {
     for (const m of MARSH_ZONES) {
       if (m.paleoOnly && !config.usePaleoGeography) continue;
@@ -819,27 +901,12 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       const [wx, wy] = lonLatToWorld(m.lon, m.lat);
       const sx = panX + wx * scale;
       const sy = panY + wy * scale;
-      const rx = (m.rx / (CHINA_BOUNDS.lonMax - CHINA_BOUNDS.lonMin)) * WORLD_W * scale;
-      const ry = (m.ry / (CHINA_BOUNDS.latMax - CHINA_BOUNDS.latMin)) * WORLD_H * scale;
-      if (sx + rx < -40 || sx - rx > viewportW + 40 || sy + ry < -40 || sy - ry > viewportH + 40) {
+      if (sx < -60 || sx > viewportW + 60 || sy < -40 || sy > viewportH + 40) {
         continue;
       }
 
-      ctx.save();
-      ctx.globalAlpha = mAlpha;
-      ctx.translate(sx, sy);
-      ctx.rotate((m.angleDeg * Math.PI) / 180);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(29, 92, 122, 0.42)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(75, 163, 199, 0.58)';
-      ctx.lineWidth = Math.max(0.8, 0.85 * k);
-      ctx.setLineDash([2.5, 2.5]);
-      ctx.stroke();
-      ctx.restore();
-
-      drawCachedLabel(ctx, m.name, sx, sy + 2, 9.6 * k, '#93C5FD', '#090F16', 0.24, 500, 0.84 * mAlpha);
+      const labelColor = m.kind === 'lake' ? '#BAE6FD' : '#93C5FD';
+      drawCachedLabel(ctx, m.name, sx, sy + 2, 9.4 * k, labelColor, '#090F16', 0.24, 500, 0.86 * mAlpha);
     }
 
     // River labels (cached sprites)
@@ -868,6 +935,32 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
           true
         );
       }
+    }
+
+    // Era-accurate pre-Qin hydraulic engineering landmarks (e.g. 芍陂, 引漳十二渠)
+    for (const h of HISTORICAL_HYDRAULICS) {
+      if (!h.activeEras.includes(era)) continue;
+      const [wx, wy] = lonLatToWorld(h.lon, h.lat);
+      const sx = panX + wx * scale;
+      const sy = panY + wy * scale;
+      if (sx < -60 || sx > viewportW + 60 || sy < -40 || sy > viewportH + 40) continue;
+
+      const r = 3.2 * k;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - r);
+      ctx.lineTo(sx + r * 1.15, sy);
+      ctx.lineTo(sx, sy + r);
+      ctx.lineTo(sx - r * 1.15, sy);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = Math.max(0.9, 1.05 * k);
+      ctx.stroke();
+      ctx.restore();
+
+      drawCachedLabel(ctx, h.shortLabel, sx, sy + r + 7.5 * k, 8.6 * k, '#7DD3FC', '#090F16', 0.28, 600, 0.88);
     }
   }
 
@@ -1009,13 +1102,17 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
   }
 
-  // 9. Chokepoints (Independent toggles for 关隘 passes vs 津渡 fords, with 3-tier LOD)
+  // 9. Chokepoints (Independent toggles for 关隘 passes vs 津渡 fords, with 3-tier LOD & political faction frame)
   if (layers.passes || layers.fords) {
+    const isPoliticalMode = renderMode === 'political';
     for (const cp of chokepoints) {
       if (cp.kind === 'river_ford' ? !layers.fords : !layers.passes) continue;
       const isSelected = selected?.kind === 'chokepoint' && selected.id === cp.id;
+      const cpFactionId = getChokepointFaction(cp, era);
+      const isFactionMatch = selected?.kind === 'faction' && selected.id === cpFactionId;
+      const isDimmedByFaction = selected?.kind === 'faction' && selected.id !== cpFactionId;
       const tier: ChokepointTier = cp.tier ?? 'medium';
-      const lodAlpha = isSelected ? 1 : getChokepointTierLodAlpha(tier, zoom);
+      const lodAlpha = isSelected || isFactionMatch ? 1 : getChokepointTierLodAlpha(tier, zoom);
       if (lodAlpha <= 0.01) continue;
 
       const [wx, wy] = lonLatToWorld(cp.lon, cp.lat);
@@ -1024,37 +1121,73 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       if (sx < -40 || sx > viewportW + 40 || sy < -40 || sy > viewportH + 40) continue;
 
       const baseSz = tier === 'large' ? 5.0 : tier === 'medium' ? 4.2 : 3.4;
-      const sz = (isSelected ? baseSz + 1.4 : baseSz) * k;
-      const fillColor = cp.kind === 'river_ford' ? '#38BDF8' : '#E07A5F';
+      const sz = (isSelected ? baseSz + 1.4 : isFactionMatch ? baseSz + 0.7 : baseSz) * k;
+      const typeColor = cp.kind === 'river_ford' ? '#38BDF8' : '#E07A5F';
+      const effectiveAlpha = isDimmedByFaction ? lodAlpha * 0.34 : lodAlpha;
 
-      ctx.globalAlpha = lodAlpha;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - sz);
-      ctx.lineTo(sx + sz, sy);
-      ctx.lineTo(sx, sy + sz);
-      ctx.lineTo(sx - sz, sy);
-      ctx.closePath();
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-      ctx.strokeStyle = isSelected ? '#FFFFFF' : '#0B1117';
-      ctx.lineWidth = (isSelected ? 1.9 : tier === 'large' ? 1.35 : 1.15) * k;
-      ctx.stroke();
+      ctx.globalAlpha = effectiveAlpha;
+      if (isPoliticalMode) {
+        const outerSz = sz + 1.45 * k;
+        const faction = cpFactionId !== 'neutral' ? FACTIONS[cpFactionId] : null;
+        // Outer diamond shows faction ownership (or muted neutral slate)
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - outerSz);
+        ctx.lineTo(sx + outerSz, sy);
+        ctx.lineTo(sx, sy + outerSz);
+        ctx.lineTo(sx - outerSz, sy);
+        ctx.closePath();
+        ctx.fillStyle = faction ? faction.color : '#2B3645';
+        ctx.fill();
+        ctx.strokeStyle = isSelected
+          ? '#FFFFFF'
+          : isFactionMatch
+            ? '#FEF08A'
+            : faction
+              ? faction.strokeColor
+              : '#64748B';
+        ctx.lineWidth = (isSelected ? 1.9 : isFactionMatch ? 1.65 : tier === 'large' ? 1.4 : 1.2) * k;
+        ctx.stroke();
+
+        // Crisp inner core preserves instant 关隘 (terracotta) vs 津渡 (cyan) distinction
+        const innerSz = sz * 0.54;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - innerSz);
+        ctx.lineTo(sx + innerSz, sy);
+        ctx.lineTo(sx, sy + innerSz);
+        ctx.lineTo(sx - innerSz, sy);
+        ctx.closePath();
+        ctx.fillStyle = typeColor;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sz);
+        ctx.lineTo(sx + sz, sy);
+        ctx.lineTo(sx, sy + sz);
+        ctx.lineTo(sx - sz, sy);
+        ctx.closePath();
+        ctx.fillStyle = typeColor;
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? '#FFFFFF' : '#0B1117';
+        ctx.lineWidth = (isSelected ? 1.9 : tier === 'large' ? 1.35 : 1.15) * k;
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1;
 
-      const labelAlpha = isSelected ? 1 : getChokepointLabelLodAlpha(tier, zoom);
+      const labelAlpha = isSelected || isFactionMatch ? 1 : getChokepointLabelLodAlpha(tier, zoom);
       if (labelAlpha > 0.04) {
         const fontSize = (tier === 'large' ? 9.6 : tier === 'medium' ? 9.0 : 8.5) * k;
+        const labelOffset = isPoliticalMode ? sz + 8.8 * k : sz + 7.5 * k;
         drawCachedLabel(
           ctx,
           cp.name,
           sx,
-          sy + sz + 7.5 * k,
+          sy + labelOffset,
           fontSize,
-          isSelected ? '#FDE68A' : '#E2C6A0',
+          isSelected || isFactionMatch ? '#FDE68A' : '#E2C6A0',
           '#090F16',
           0.3,
           tier === 'large' ? 600 : 500,
-          labelAlpha
+          isDimmedByFaction ? labelAlpha * 0.42 : labelAlpha
         );
       }
     }
@@ -1268,7 +1401,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
         const fontWeight = st.tier === 'mega' ? 700 : st.tier === 'large' ? 600 : 500;
         drawCachedLabel(
           ctx,
-          st.name,
+          getSettlementDisplayName(st, era),
           sx,
           sy - r - (st.tier === 'mega' ? 7.8 : 6.2) * k,
           fontSize,

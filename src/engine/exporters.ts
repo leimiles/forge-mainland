@@ -9,8 +9,11 @@ import {
   ERA_METADATA,
   FACTIONS,
   GEO_REGIONS,
+  getChokepointFaction,
   getRouteDisplayName,
+  getSettlementDisplayName,
   getSettlementGeoRegionId,
+  HISTORICAL_HYDRAULICS,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
   RIVERS,
@@ -50,20 +53,19 @@ function sanitizeCsvField(val: string): string {
 }
 
 /**
- * Generate a closed 24-vertex GeoJSON polygon ring approximating a rotated MarshZone ellipse
+ * Return a closed RFC 7946 GeoJSON polygon ring directly from MarshZone's shoreline vertices
  */
-function marshToPolygonRing(marsh: MarshZone, segments = 24): [number, number][] {
-  const rad = (marsh.angleDeg * Math.PI) / 180;
-  const cosA = Math.cos(rad);
-  const sinA = Math.sin(rad);
-  const ring: [number, number][] = [];
-  for (let i = 0; i <= segments; i++) {
-    const theta = (i / segments) * Math.PI * 2;
-    const lx = Math.cos(theta) * marsh.rx;
-    const ly = Math.sin(theta) * marsh.ry;
-    const lon = marsh.lon + lx * cosA - ly * sinA;
-    const lat = marsh.lat + lx * sinA + ly * cosA;
-    ring.push([Number(lon.toFixed(4)), Number(lat.toFixed(4))]);
+function marshToPolygonRing(marsh: MarshZone): [number, number][] {
+  const ring: [number, number][] = marsh.polygon.map(([lon, lat]) => [
+    Number(lon.toFixed(4)),
+    Number(lat.toFixed(4)),
+  ]);
+  if (ring.length > 0) {
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (first[0] !== last[0] || first[1] !== last[1]) {
+      ring.push([first[0], first[1]]);
+    }
   }
   return ring;
 }
@@ -376,7 +378,9 @@ export function buildMasterGeoJSON(
       properties: {
         feature_type: 'settlement',
         scale_level: s.scaleLevel ?? 1,
-        name: s.name,
+        name: getSettlementDisplayName(s, era),
+        base_name: s.name,
+        name_by_era: s.nameByEra ?? null,
         modern_ref: s.modernRef,
         tier: s.tier,
         faction_active: s.factionByEra[era],
@@ -398,6 +402,8 @@ export function buildMasterGeoJSON(
   const chokepointFeatures = chokepoints.map((c) => {
     const elev = sampleElevationAt(dem, c.lon, c.lat);
     const isFord = c.kind === 'river_ford';
+    const cpFactionId = getChokepointFaction(c, era);
+    const cpFactionName = cpFactionId === 'neutral' ? '中立 / 无主' : FACTIONS[cpFactionId].name;
     const lockedWaterwayIds = isFord
       ? getLockedWaterwaysForFord(c, routes, allRoutePaths).map((r) => r.id)
       : [];
@@ -415,6 +421,13 @@ export function buildMasterGeoJSON(
         kind: c.kind,
         name: c.name,
         modern_ref: c.modernRef,
+        faction_id: cpFactionId,
+        faction_name: cpFactionName,
+        faction_by_era: c.factionByEra ?? {
+          pingwang_dongqian: 'neutral',
+          sanjia_fenjin: 'neutral',
+          zhanguo_qixiong: 'neutral',
+        },
         controls_route_id: isFord ? null : c.controlsRouteId || null,
         locked_waterways: lockedWaterwayIds,
         game_pos: toGamePos(c.lon, c.lat),
@@ -445,7 +458,7 @@ export function buildMasterGeoJSON(
         properties: {
           feature_type: 'route',
           scale_level: r.scaleLevel ?? 1,
-          name: getRouteDisplayName(r, settlementsById),
+          name: getRouteDisplayName(r, settlementsById, era),
           name_source: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
@@ -481,7 +494,7 @@ export function buildMasterGeoJSON(
         feature_type: 'territory',
         scale_level: s.scaleLevel ?? 1,
         settlement_id: s.id,
-        settlement_name: s.name,
+        settlement_name: getSettlementDisplayName(s, era),
         faction_active: s.factionByEra[era],
         geo_region_id: regionId,
         geo_region_name: GEO_REGIONS[regionId].name,
@@ -526,12 +539,10 @@ export function buildMasterGeoJSON(
     },
     properties: {
       feature_type: 'marsh',
+      water_kind: m.kind,
       name: m.name,
       paleo_only: m.paleoOnly,
       center: [Number(m.lon.toFixed(4)), Number(m.lat.toFixed(4))],
-      rx_deg: m.rx,
-      ry_deg: m.ry,
-      angle_deg: m.angleDeg,
     },
   }));
 
@@ -547,6 +558,23 @@ export function buildMasterGeoJSON(
       name: mt.name,
       width_km: mt.widthKm,
       barrier_strength: mt.barrierStrength,
+    },
+  }));
+
+  const hydraulicFeatures = HISTORICAL_HYDRAULICS.filter((h) => h.activeEras.includes(era)).map((h) => ({
+    type: 'Feature',
+    id: h.id,
+    geometry: {
+      type: 'Point',
+      coordinates: [Number(h.lon.toFixed(4)), Number(h.lat.toFixed(4))],
+    },
+    properties: {
+      feature_type: 'hydraulic_project',
+      name: h.name,
+      short_label: h.shortLabel,
+      built_period: h.builtPeriod,
+      builder: h.builder,
+      note: h.note,
     },
   }));
 
@@ -578,6 +606,7 @@ export function buildMasterGeoJSON(
         rivers: riverFeatures.length,
         marshes: marshFeatures.length,
         mountain_ridges: mountainFeatures.length,
+        hydraulic_projects: hydraulicFeatures.length,
         active_factions: eraFactions.length,
         geo_regions: geoRegions.length,
       },
@@ -590,6 +619,7 @@ export function buildMasterGeoJSON(
       ...riverFeatures,
       ...marshFeatures,
       ...mountainFeatures,
+      ...hydraulicFeatures,
     ],
   };
 }
@@ -626,7 +656,7 @@ export function buildParadoxFormat(
     const regionId = getSettlementGeoRegionId(s);
     const [r, g, b] = s.provinceRgb;
     defLines.push(
-      `${pid};${r};${g};${b};${sanitizeCsvField(s.name)};x;${FACTIONS[s.factionByEra[era]].id};${regionId};${primaryTerrain};${s.scaleLevel ?? 1}`
+      `${pid};${r};${g};${b};${sanitizeCsvField(getSettlementDisplayName(s, era))};x;${FACTIONS[s.factionByEra[era]].id};${regionId};${primaryTerrain};${s.scaleLevel ?? 1}`
     );
   });
 
@@ -653,7 +683,7 @@ export function buildParadoxFormat(
         : r.routeType === 'mountain_trail'
           ? 'mountain_corridor'
           : 'land_corridor';
-    const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById));
+    const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById, era));
     const nameSource = r.nameSource || 'geographic';
     const throughVal = lockingCps.length > 0 ? lockingCps.map((cp) => cp.id).join('|') : '-1';
     const cpNames = lockingCps.map((cp) => cp.name).join('、');
@@ -753,7 +783,9 @@ export function buildEngineRuntimeJSON(
         uid: idx + 1,
         id: s.id,
         scaleLevel: s.scaleLevel ?? 1,
-        name: s.name,
+        name: getSettlementDisplayName(s, era),
+        baseName: s.name,
+        nameByEra: s.nameByEra ?? null,
         tier: s.tier,
         owner: s.factionByEra[era],
         geoRegionId: regionId,
@@ -773,12 +805,19 @@ export function buildEngineRuntimeJSON(
     }),
     chokepoints: chokepoints.map((c) => {
       const isFord = c.kind === 'river_ford';
+      const cpFactionId = getChokepointFaction(c, era);
       return {
         id: c.id,
         scaleLevel: c.scaleLevel ?? 1,
         tier: c.tier ?? 'medium',
         name: c.name,
         kind: c.kind,
+        faction: cpFactionId,
+        factionByEra: c.factionByEra ?? {
+          pingwang_dongqian: 'neutral',
+          sanjia_fenjin: 'neutral',
+          zhanguo_qixiong: 'neutral',
+        },
         pos: toGamePos(c.lon, c.lat),
         elevM: sampleElevationAt(dem, c.lon, c.lat),
         locksEdge: isFord ? null : c.controlsRouteId || null,
@@ -801,7 +840,7 @@ export function buildEngineRuntimeJSON(
         return {
           id: r.id,
           scaleLevel: r.scaleLevel ?? 1,
-          name: getRouteDisplayName(r, sMap),
+          name: getRouteDisplayName(r, sMap, era),
           nameSource: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
@@ -829,14 +868,23 @@ export function buildEngineRuntimeJSON(
       marshes: marshes.map((m) => ({
         id: m.id,
         name: m.name,
+        kind: m.kind,
         centerGamePos: toGamePos(m.lon, m.lat),
-        polygonGamePos: marshToPolygonRing(m, 20).map(([lo, la]) => toGamePos(lo, la)),
+        polygonGamePos: marshToPolygonRing(m).map(([lo, la]) => toGamePos(lo, la)),
       })),
       mountainRidges: mountainRidges.map((mt) => ({
         id: mt.id,
         name: mt.name,
         barrierStrength: mt.barrierStrength,
         pathGamePos: mt.points.map(([lo, la]) => toGamePos(lo, la)),
+      })),
+      hydraulicProjects: HISTORICAL_HYDRAULICS.filter((h) => h.activeEras.includes(era)).map((h) => ({
+        id: h.id,
+        name: h.name,
+        builtPeriod: h.builtPeriod,
+        builder: h.builder,
+        gamePos: toGamePos(h.lon, h.lat),
+        note: h.note,
       })),
     },
   };

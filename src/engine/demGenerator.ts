@@ -80,6 +80,21 @@ function pointInPolygon(x: number, y: number, poly: [number, number][]): boolean
   return inside;
 }
 
+function getPolygonBBox(poly: [number, number][]): [number, number, number, number] {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const [x, y] = poly[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return [minX, maxX, minY, maxY];
+}
+
 function buildLandPolygon(coast: [number, number][]): [number, number][] {
   return [
     [100.0, 43.0],
@@ -366,17 +381,13 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
         }
       }
 
-      // Check ancient marshes & lakes
+      // Check ancient marshes & lakes (authentic irregular shoreline polygons)
       for (const marsh of MARSH_ZONES) {
         if (marsh.paleoOnly && !usePaleoGeography) continue;
-        const rad = (marsh.angleDeg * Math.PI) / 180;
-        const dx = lon - marsh.lon;
-        const dy = lat - marsh.lat;
-        const rx = dx * Math.cos(rad) + dy * Math.sin(rad);
-        const ry = -dx * Math.sin(rad) + dy * Math.cos(rad);
-        if ((rx * rx) / (marsh.rx * marsh.rx) + (ry * ry) / (marsh.ry * marsh.ry) <= 1.0) {
+        if (pointInPolygon(lon, lat, marsh.polygon)) {
           isRiver[idx] = 1;
           elevation[idx] = Math.min(elevation[idx], 22);
+          break;
         }
       }
     }
@@ -803,29 +814,27 @@ export function buildDEMFromRaster(
     }
   }
 
-  // Fast stamp of ancient lakes & marshes onto 720x564 HD mask
-  for (const marsh of MARSH_ZONES) {
-    if (marsh.paleoOnly && !usePaleoGeography) continue;
-    const [mcx, mcy] = lonLatToGrid(marsh.lon, marsh.lat, hdW, hdH, bounds);
-    const maxR = Math.max(marsh.rx, marsh.ry);
-    const radPxX = Math.ceil(maxR * pxPerDegX) + 1;
-    const radPxY = Math.ceil(maxR * pxPerDegY) + 1;
-    const x0 = Math.max(0, Math.floor(mcx - radPxX));
-    const x1 = Math.min(hdW - 1, Math.ceil(mcx + radPxX));
-    const y0 = Math.max(0, Math.floor(mcy - radPxY));
-    const y1 = Math.min(hdH - 1, Math.ceil(mcy + radPxY));
-    const rad = (marsh.angleDeg * Math.PI) / 180;
-    const cosA = Math.cos(rad);
-    const sinA = Math.sin(rad);
+  // Fast bbox-culled stamp of ancient lakes & marshes (authentic shoreline polygons) onto HD mask
+  const activeMarshes = MARSH_ZONES.filter((m) => !m.paleoOnly || usePaleoGeography).map((m) => ({
+    marsh: m,
+    bbox: getPolygonBBox(m.polygon),
+  }));
+
+  for (const { marsh, bbox } of activeMarshes) {
+    const [minLon, maxLon, minLat, maxLat] = bbox;
+    const [gx0, gy1] = lonLatToGrid(minLon, minLat, hdW, hdH, bounds);
+    const [gx1, gy0] = lonLatToGrid(maxLon, maxLat, hdW, hdH, bounds);
+    const x0 = Math.max(0, Math.floor(gx0) - 1);
+    const x1 = Math.min(hdW - 1, Math.ceil(gx1) + 1);
+    const y0 = Math.max(0, Math.floor(gy0) - 1);
+    const y1 = Math.min(hdH - 1, Math.ceil(gy1) + 1);
     for (let py = y0; py <= y1; py++) {
       const lat = bounds.latMax - (py / (hdH - 1)) * (bounds.latMax - bounds.latMin);
-      const dy = lat - marsh.lat;
+      if (lat < minLat || lat > maxLat) continue;
       for (let px = x0; px <= x1; px++) {
         const lon = bounds.lonMin + (px / (hdW - 1)) * (bounds.lonMax - bounds.lonMin);
-        const dx = lon - marsh.lon;
-        const rx = dx * cosA + dy * sinA;
-        const ry = -dx * sinA + dy * cosA;
-        if ((rx * rx) / (marsh.rx * marsh.rx) + (ry * ry) / (marsh.ry * marsh.ry) <= 1.0) {
+        if (lon < minLon || lon > maxLon) continue;
+        if (pointInPolygon(lon, lat, marsh.polygon)) {
           const hIdx = py * hdW + px;
           if (hdIsLand[hIdx]) hdIsRiver[hIdx] = 1;
         }
@@ -924,16 +933,12 @@ export function buildDEMFromRaster(
         }
       }
 
-      // Ancient marshes & lakes raster
-      for (const marsh of MARSH_ZONES) {
-        if (marsh.paleoOnly && !usePaleoGeography) continue;
-        const rad = (marsh.angleDeg * Math.PI) / 180;
-        const dx = lon - marsh.lon;
-        const dy = lat - marsh.lat;
-        const rx = dx * Math.cos(rad) + dy * Math.sin(rad);
-        const ry = -dx * Math.sin(rad) + dy * Math.cos(rad);
-        if ((rx * rx) / (marsh.rx * marsh.rx) + (ry * ry) / (marsh.ry * marsh.ry) <= 1.0) {
+      // Ancient marshes & lakes raster (authentic shoreline polygons)
+      for (const { marsh, bbox } of activeMarshes) {
+        if (lon < bbox[0] || lon > bbox[1] || lat < bbox[2] || lat > bbox[3]) continue;
+        if (pointInPolygon(lon, lat, marsh.polygon)) {
           isRiver[idx] = 1;
+          break;
         }
       }
     }

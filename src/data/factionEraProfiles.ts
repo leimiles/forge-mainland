@@ -24,7 +24,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     jin: {
       ruler: '晋文侯 姬仇',
-      capital: '翼（今山西翼城东南，临近安邑）',
+      capital: '翼（今山西曲沃—翼城一带）',
       geoBase: '晋南河东 · 汾水下游狭小盆地',
       status: '定鼎首功诸侯（尚未北拓）',
       summary:
@@ -37,7 +37,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     qin: {
       ruler: '秦襄公 嬴开',
-      capital: '汧（今陕西陇县东南，近雍城）',
+      capital: '汧邑（今陕西宝鸡千阳—凤翔一线）',
       geoBase: '关中西陲 · 汧水与陇东山麓',
       status: '初封诸侯（东进逐戎起点）',
       summary:
@@ -206,7 +206,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     beidi: {
       ruler: '太原之戎 / 赤狄 / 古代诸部首领',
-      capital: '大原（太原）· 潞地（上党）· 代城',
+      capital: '大原（太原）· 潞邑（上党）· 代城',
       geoBase: '晋中太原 · 太行上党 · 桑干河谷与阴山南麓',
       status: '北疆强狄（盘踞晋中北与上党）',
       summary:
@@ -219,7 +219,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     donghu: {
       ruler: '山戎 / 孤竹 / 东胡部族联盟首领',
-      capital: '燕山以北与辽西辽东游牧渔猎聚落',
+      capital: '东胡部（辽东—辽西游牧渔猎聚落）',
       geoBase: '燕山以北 · 辽西走廊与辽东平原',
       status: '东北劲旅',
       summary:
@@ -232,7 +232,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     dongyi: {
       ruler: '莱子 / 莒子 / 淮夷群舒诸部首领',
-      capital: '莱城（胶东）· 莒城（日照）· 淮南群舒聚落',
+      capital: '莱城（胶东）· 莒城（日照）· 州来（淮夷群舒）',
       geoBase: '胶东半岛 · 沂蒙丘陵与淮河中下游',
       status: '东海江淮古夷（齐楚尚未东扩）',
       summary:
@@ -242,6 +242,19 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
         '前 567 / 前 431 年（后继）：齐灵公灭莱拓至胶东，楚简王灭莒、尽有江淮',
       ],
       sources: '《左传·襄公六年》《诗经·鲁颂·泮水》《史记·齐太公世家》',
+    },
+    baiyue: {
+      ruler: '扬越、干越、瓯越、闽越诸部君长',
+      capital: '长沙（扬越）· 豫章（干越）· 东瓯 · 东冶',
+      geoBase: '湘江、赣水彭蠡泽至浙南闽东山海丘陵',
+      status: '江南山海族群（楚越尚未全面南拓）',
+      summary:
+        '东周初年楚国尚局促于丹阳江汉一带，洞庭以南湘江流域（长沙）及赣水彭蠡泽（干越）、浙南瓯越、闽江东冶均由百越系族群与群蛮分布其间，断发文身、习水善舟，铸剑与稻作文明独具一格。',
+      keyEvents: [
+        '东周初：扬越与干越控扼湘赣水网，瓯越、闽越盘踞武夷山海之间',
+        '春秋中后期（后继）：楚国南下越洞庭收服长沙，吴越亦于江东崛起',
+      ],
+      sources: '《左传》《庄子·刻意》《史记·越王勾践世家 / 东越列传》',
     },
   },
 
@@ -316,7 +329,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     chu: {
       ruler: '楚声王 熊当',
-      capital: '郢（今湖北荆州）',
+      capital: '郢都（今湖北荆州纪南城）',
       geoBase: '江汉平原 · 淮西与湘北广袤腹地',
       status: '南方大国（内忧外患期）',
       summary:
@@ -472,7 +485,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     donghu: {
       ruler: '东胡部族王庭',
-      capital: '辽东—辽西草原与河谷牧场',
+      capital: '东胡部（辽东—辽西草原牧场）',
       geoBase: '辽东平原与燕山北麓',
       status: '东北游牧强部（与燕隔山相持）',
       summary:
@@ -482,6 +495,19 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
         '约前 300 年（后继）：燕将秦开袭破东胡却地千余里，燕始筑长城、置辽东郡',
       ],
       sources: '《史记·匈奴列传》《战国策·燕策》',
+    },
+    baiyue: {
+      ruler: '干越、扬越、瓯越、闽越诸部首领',
+      capital: '豫章（干越）· 东瓯 · 东冶',
+      geoBase: '赣水彭蠡泽 · 武夷山南北与浙闽沿海',
+      status: '东南独立部族（楚悼王南平百越前夜）',
+      summary:
+        '战国前期楚国已占领洞庭以南长沙一带，但赣鄱流域的干越、扬越及武夷山以东的瓯越、闽越仍保持独立，成为楚国东南翼广袤的百越分布带。二十余年后楚悼王任用吴起变法，方大举“南平百越”。',
+      keyEvents: [
+        '前 403 年前后：干越仍据彭蠡赣水，瓯越、闽越盘踞浙南闽北',
+        '前 380 年代（后继）：楚悼王命吴起南平百越，楚境渐推至赣鄱与岭北',
+      ],
+      sources: '《史记·孙子吴起列传 / 楚世家 / 东越列传》',
     },
   },
 
@@ -582,7 +608,7 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
     },
     zhou: {
       ruler: '周赧王 姬延',
-      capital: '王城（今河南洛阳）',
+      capital: '洛邑（王城，今河南洛阳）',
       geoBase: '洛阳伊洛弹丸王畿（东西周分治）',
       status: '末代天子（覆亡倒计时）',
       summary:
@@ -632,6 +658,19 @@ export const FACTION_ERA_PROFILES: Record<EraId, Partial<Record<FactionId, Facti
       ],
       sources: '《史记·匈奴列传 / 廉颇蔺相如列传》',
     },
+    baiyue: {
+      ruler: '东瓯、闽越诸部越王后裔与君长',
+      capital: '东瓯（今温州）· 东冶（今福州）',
+      geoBase: '浙南瓯江 · 武夷山以东与闽江下游',
+      status: '山海割据政权（独立于战国七雄之外）',
+      summary:
+        '前 306 年楚威王大破越王无彊后，楚国虽收赣北豫章与浙北故越地，然越国王族南奔浙南闽北与当地瓯越、闽越融合，“诸族子争立，或为王，或为君，滨于江南海上”，形成战国晚期独立于七雄之外的东瓯、闽越百越诸部。',
+      keyEvents: [
+        '前 306 年（前情）：楚破越后，越王族南退浙南闽北，百越诸部各自为王',
+        '前 220 年代（后继）：秦始皇统一六国后南征百越，始置闽中、南海等郡',
+      ],
+      sources: '《史记·越王勾践世家 / 东越列传》《汉书·地理志》',
+    },
   },
 };
 
@@ -662,6 +701,7 @@ export const FACTION_LIFESPAN_NOTES: Record<FactionId, string> = {
   donghu: '先秦东北山戎、东胡部族，长期据有辽西辽东；约前 300 年为燕将秦开袭破却地千余里，后于秦汉之际亡于匈奴冒顿单于。',
   dongyi: '东周初盘踞胶东（莱国）、沂蒙（莒国）与江淮（淮夷、群舒）之东夷诸邦，前 567 年齐灭莱国、春秋中后期楚并群舒淮夷，至战国均已融入华夏诸侯。',
   xiongnu: '战国中后期于阴山、大漠崛起的北方草原强权，南逼秦赵燕三北长城，秦汉之际由头曼、冒顿单于建立庞大草原帝国。',
+  baiyue: '分布于江南、赣鄱、浙闽与岭南的百越诸部（扬越、干越、瓯越、闽越等）；春秋战国间湘赣渐入楚境，而东瓯、闽越终战国独立，至秦汉方陆续归入郡县。',
 };
 
 export function getFactionEraProfile(

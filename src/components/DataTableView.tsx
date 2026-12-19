@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { MapPin, Search } from 'lucide-react';
-import { ERA_ACTIVE_FACTIONS, FACTIONS, getRouteDisplayName } from '../data/warringStatesData';
+import {
+  ERA_ACTIVE_FACTIONS,
+  FACTIONS,
+  getChokepointFaction,
+  getRouteDisplayName,
+  getSettlementDisplayName,
+} from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
 import {
   computeRouteMetrics,
@@ -9,6 +15,7 @@ import {
 } from '../engine/voronoiEngine';
 import {
   Chokepoint,
+  ChokepointFactionId,
   ChokepointTier,
   DEMGrid,
   EraId,
@@ -50,7 +57,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<TableSubTab>('settlements');
   const [query, setQuery] = useState('');
-  const [factionFilter, setFactionFilter] = useState<FactionId | 'all'>('all');
+  const [factionFilter, setFactionFilter] = useState<ChokepointFactionId | 'all'>('all');
 
   const settlementsById = useMemo(
     () => Object.fromEntries(settlements.map((s) => [s.id, s])),
@@ -65,15 +72,25 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
   const activeFactions = useMemo(() => {
     const present = new Set<FactionId>();
     settlements.forEach((s) => present.add(s.factionByEra[era]));
+    chokepoints.forEach((c) => {
+      const f = getChokepointFaction(c, era);
+      if (f !== 'neutral') present.add(f);
+    });
     const ordered = ERA_ACTIVE_FACTIONS[era].filter((fid) => present.has(fid));
     for (const fid of present) {
       if (!ordered.includes(fid)) ordered.push(fid);
     }
     return ordered;
-  }, [settlements, era]);
+  }, [settlements, chokepoints, era]);
 
-  const effectiveFactionFilter: FactionId | 'all' =
-    factionFilter !== 'all' && !activeFactions.includes(factionFilter) ? 'all' : factionFilter;
+  const effectiveFactionFilter: ChokepointFactionId | 'all' =
+    factionFilter !== 'all' &&
+    factionFilter !== 'neutral' &&
+    !activeFactions.includes(factionFilter)
+      ? 'all'
+      : subTab === 'settlements' && factionFilter === 'neutral'
+        ? 'all'
+        : factionFilter;
 
   const filteredSettlements = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -82,7 +99,9 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
         return false;
       }
       if (!q) return true;
+      const eraName = getSettlementDisplayName(s, era).toLowerCase();
       return (
+        eraName.includes(q) ||
         s.name.toLowerCase().includes(q) ||
         s.modernRef.toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q)
@@ -92,14 +111,18 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
 
   const filteredChokepoints = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return chokepoints.filter(
-      (c) =>
-        !q ||
+    return chokepoints.filter((c) => {
+      if (effectiveFactionFilter !== 'all' && getChokepointFaction(c, era) !== effectiveFactionFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         c.name.toLowerCase().includes(q) ||
         c.modernRef.toLowerCase().includes(q) ||
         c.id.toLowerCase().includes(q)
-    );
-  }, [chokepoints, query]);
+      );
+    });
+  }, [chokepoints, query, effectiveFactionFilter, era]);
 
   const filteredRoutes = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -109,13 +132,15 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
       if (!a || !b) return false;
       if (!q) return true;
       return (
-        getRouteDisplayName(r, settlementsById).toLowerCase().includes(q) ||
+        getRouteDisplayName(r, settlementsById, era).toLowerCase().includes(q) ||
+        getSettlementDisplayName(a, era).toLowerCase().includes(q) ||
+        getSettlementDisplayName(b, era).toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         b.name.toLowerCase().includes(q) ||
         (r.note || '').toLowerCase().includes(q)
       );
     });
-  }, [routes, query, settlementsById]);
+  }, [routes, query, settlementsById, era]);
 
   return (
     <div className="flex-1 h-full flex flex-col overflow-hidden bg-[#0B1117]">
@@ -145,13 +170,14 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          {subTab === 'settlements' && (
+          {(subTab === 'settlements' || subTab === 'chokepoints') && (
             <select
               value={effectiveFactionFilter}
-              onChange={(e) => setFactionFilter(e.target.value as FactionId | 'all')}
+              onChange={(e) => setFactionFilter(e.target.value as ChokepointFactionId | 'all')}
               className="px-2.5 py-1.5 text-xs bg-[#090F16] border border-[#243040] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D99B26]"
             >
               <option value="all">全部诸侯势力</option>
+              {subTab === 'chokepoints' && <option value="neutral">中立 / 无主</option>}
               {activeFactions.map((fid) => (
                 <option key={fid} value={fid}>
                   {FACTIONS[fid].name}
@@ -203,7 +229,10 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       className="hover:bg-[#172231] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">
-                        {st.name}
+                        {getSettlementDisplayName(st, era)}
+                        {getSettlementDisplayName(st, era) !== st.name && (
+                          <span className="ml-1.5 text-[11px] text-[#7D8FA6]">({st.name})</span>
+                        )}
                         <span className="ml-2 font-mono text-[11px] text-[#586A80]">{st.id}</span>
                       </td>
                       <td className="py-2.5 px-3 text-[#94A3B8]">{st.modernRef}</td>
@@ -245,6 +274,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
               <thead>
                 <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
                   <th className="py-2.5 px-3.5 font-medium">关隘 / 津渡</th>
+                  <th className="py-2.5 px-3 font-medium">归属</th>
                   <th className="py-2.5 px-3 font-medium">类型</th>
                   <th className="py-2.5 px-3 font-medium">规模</th>
                   <th className="py-2.5 px-3 font-medium">今地考据</th>
@@ -258,17 +288,21 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                 {filteredChokepoints.map((cp) => {
                   const elev = sampleElevationAt(dem, cp.lon, cp.lat);
                   const isFord = cp.kind === 'river_ford';
+                  const cpFactionId = getChokepointFaction(cp, era);
+                  const cpFaction = cpFactionId === 'neutral' ? null : FACTIONS[cpFactionId];
                   let routeLabel = '未绑定';
                   if (isFord) {
                     const locked = getLockedWaterwaysForFord(cp, routes, routePaths);
                     routeLabel =
                       locked.length > 0
-                        ? locked.map((r) => getRouteDisplayName(r, settlementsById)).join('、')
+                        ? locked.map((r) => getRouteDisplayName(r, settlementsById, era)).join('、')
                         : '未贴合水道';
                   } else {
                     const boundRoute = routes.find((r) => r.id === cp.controlsRouteId);
+                    const fromS = boundRoute ? settlementsById[boundRoute.from] : undefined;
+                    const toS = boundRoute ? settlementsById[boundRoute.to] : undefined;
                     routeLabel = boundRoute
-                      ? `${getRouteDisplayName(boundRoute, settlementsById)}（${settlementsById[boundRoute.from]?.name ?? ''} ⇄ ${settlementsById[boundRoute.to]?.name ?? ''}）`
+                      ? `${getRouteDisplayName(boundRoute, settlementsById, era)}（${fromS ? getSettlementDisplayName(fromS, era) : ''} ⇄ ${toS ? getSettlementDisplayName(toS, era) : ''}）`
                       : '未绑定';
                   }
                   const tier: ChokepointTier = cp.tier ?? 'medium';
@@ -286,6 +320,17 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       className="hover:bg-[#172231] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">{cp.name}</td>
+                      <td className="py-2.5 px-3">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="w-2 h-2 rounded-xs shrink-0"
+                            style={{ backgroundColor: cpFaction ? cpFaction.color : '#64748B' }}
+                          />
+                          <span className={cpFaction ? 'text-[#CBD5E1]' : 'text-[#64748B]'}>
+                            {cpFaction ? cpFaction.name : '中立'}
+                          </span>
+                        </span>
+                      </td>
                       <td className={`py-2.5 px-3 ${isFord ? 'text-[#38BDF8]' : 'text-[#E07A5F]'}`}>
                         {isFord ? '津渡' : '关隘'}
                       </td>
@@ -331,7 +376,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   const a = settlementsById[r.from];
                   const b = settlementsById[r.to];
                   const m = computeRouteMetrics(r, settlementsById, dem, config, routePaths[r.id]);
-                  const routeName = getRouteDisplayName(r, settlementsById);
+                  const routeName = getRouteDisplayName(r, settlementsById, era);
                   const cpNames =
                     r.routeType === 'river_way'
                       ? getFordsLockingWaterway(r.id, chokepoints, routePaths)
@@ -353,7 +398,8 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-[#CBD5E1]">
-                        {a?.name} ⇄ {b?.name}
+                        {a ? getSettlementDisplayName(a, era) : ''} ⇄{' '}
+                        {b ? getSettlementDisplayName(b, era) : ''}
                       </td>
                       <td className="py-2.5 px-3 text-[#94A3B8]">
                         <span>
