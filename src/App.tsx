@@ -44,7 +44,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v8';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v9';
 
 interface SavedDraft {
   settlements: Settlement[];

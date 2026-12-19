@@ -434,6 +434,18 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     note: '太行南麓河内重镇，平王东迁初尚属周王畿温、原之地，后入晋魏；前262年秦将白起攻拔野王直接引发长平之战。',
   },
   {
+    id: 'city_puyang',
+    name: '濮阳',
+    modernRef: '河南濮阳西南（古帝丘）',
+    lon: 115.03,
+    lat: 35.76,
+    tier: 'capital',
+    voronoiWeight: 0.78,
+    factionByEra: { pingwang_dongqian: 'wey', sanjia_fenjin: 'wey', zhanguo_qixiong: 'wey' },
+    provinceRgb: [86, 136, 182],
+    note: '古帝丘之地，前629年卫成公迁都于此，卫国坚守近四百年；前241年秦拔濮阳置东郡、徙卫君于野王，至前209年方绝祀。',
+  },
+  {
     id: 'city_suiyang',
     name: '睢阳',
     modernRef: '河南商丘',
@@ -880,6 +892,9 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   // 鸿沟运河—济水—古黄河水系（水陆双通）
   { id: 'route_daliang_suiyang', name: '梁宋官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_suiyang', routeType: 'official_road', chokepointIds: [], note: '魏大梁至宋睢阳中原大道' },
   { id: 'route_daliang_suiyang_water', name: '鸿沟运河', nameSource: 'historical', from: 'city_daliang', to: 'city_suiyang', routeType: 'river_way', chokepointIds: [], note: '《史记·河渠书》魏惠王开凿，战国中原漕运中枢' },
+  { id: 'route_daliang_puyang', name: '梁濮官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '大梁北渡古济水通卫都濮阳官道' },
+  { id: 'route_puyang_handan', name: '卫赵平原道', nameSource: 'geographic', from: 'city_puyang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '濮阳北上邯郸黄淮—河北衔接干道' },
+  { id: 'route_puyang_liaocheng', name: '卫齐河济道', nameSource: 'geographic', from: 'city_puyang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '濮阳东北通齐西聊城河济平原大道' },
   { id: 'route_daliang_liaocheng', name: '梁聊平原道', nameSource: 'geographic', from: 'city_daliang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '大梁东北出聊城平原大道' },
   { id: 'route_daliang_liaocheng_water', name: '古济水漕道', nameSource: 'historical', from: 'city_daliang', to: 'city_liaocheng', routeType: 'river_way', chokepointIds: [], note: '古济水独流入海主漕运干线' },
   { id: 'route_daliang_handan', name: '卫魏北上大道', nameSource: 'geographic', from: 'city_daliang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '大梁北上邯郸平原干道' },
