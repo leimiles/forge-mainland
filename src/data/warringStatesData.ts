@@ -37,24 +37,85 @@ export const ERA_METADATA: Record<EraId, { label: string; year: string; summary:
   },
 };
 
+/**
+ * Historically extant states for each era slice (strictly filtered by primary annals:
+ * 左传 / 史记世家与六国年表 / 资治通鉴 / 华阳国志)
+ */
+export const ERA_ACTIVE_FACTIONS: Record<EraId, FactionId[]> = {
+  // 前 651 年（葵丘之会）：三家尚未分晋，无韩赵魏
+  fenghuo_zhuhou: [
+    'zhou',
+    'qi',
+    'jin',
+    'qin',
+    'chu',
+    'song',
+    'lu',
+    'zheng',
+    'chen',
+    'wey',
+    'yan',
+    'wu',
+    'yue',
+    'shu',
+  ],
+  // 前 403 年（三家分晋）：陈(前478)、吴(前473)已亡；郑(前375)、晋(前376)、巴蜀(前316)、越(前306)、宋(前286)尚存
+  sanjia_fenjin: [
+    'zhou',
+    'wei',
+    'zhao',
+    'han',
+    'qin',
+    'chu',
+    'qi',
+    'yan',
+    'yue',
+    'song',
+    'lu',
+    'zheng',
+    'wey',
+    'shu',
+    'jin',
+  ],
+  // 前 260 年（长平之战）：陈、吴、晋、郑、巴蜀、越、宋均已亡；七雄之外仅存东周(前249亡)、鲁(前249亡)、卫(前209亡)
+  zhanguo_qixiong: ['qin', 'chu', 'qi', 'zhao', 'wei', 'han', 'yan', 'zhou', 'lu', 'wey'],
+};
+
 export const FACTIONS: Record<FactionId, FactionInfo> = {
-  qin: { id: 'qin', name: '秦国', shortName: '秦', color: '#4E5869', strokeColor: '#8B9BB4', textColor: '#E2E8F0' },
-  chu: { id: 'chu', name: '楚国', shortName: '楚', color: '#276B78', strokeColor: '#4BA4B5', textColor: '#CCFBF1' },
-  qi: { id: 'qi', name: '齐国', shortName: '齐', color: '#2B6E4F', strokeColor: '#4DA87B', textColor: '#D1FAE5' },
-  zhao: { id: 'zhao', name: '赵国', shortName: '赵', color: '#9C4236', strokeColor: '#D46D5E', textColor: '#FEE2E2' },
-  wei: { id: 'wei', name: '魏国', shortName: '魏', color: '#695394', strokeColor: '#9C82CC', textColor: '#EDE9FE' },
-  han: { id: 'han', name: '韩国', shortName: '韩', color: '#8F642B', strokeColor: '#C9964D', textColor: '#FEF3C7' },
-  yan: { id: 'yan', name: '燕国', shortName: '燕', color: '#345B96', strokeColor: '#6090D4', textColor: '#DBEAFE' },
-  zhou: { id: 'zhou', name: '东周', shortName: '周', color: '#947D3B', strokeColor: '#D4B65E', textColor: '#FEF9C3' },
-  song: { id: 'song', name: '宋国', shortName: '宋', color: '#7A6B52', strokeColor: '#B5A180', textColor: '#F5F5F4' },
-  lu: { id: 'lu', name: '鲁国', shortName: '鲁', color: '#4D7358', strokeColor: '#7EAD8C', textColor: '#ECFDF5' },
-  shu: { id: 'shu', name: '巴蜀', shortName: '蜀', color: '#5E6B47', strokeColor: '#91A371', textColor: '#ECFCCB' },
-  wu: { id: 'wu', name: '吴国', shortName: '吴', color: '#2E667A', strokeColor: '#5B9EB5', textColor: '#E0F2FE' },
-  yue: { id: 'yue', name: '越国', shortName: '越', color: '#3C6E63', strokeColor: '#6BA89B', textColor: '#CCFBF1' },
-  jin: { id: 'jin', name: '晋国', shortName: '晋', color: '#7C4D72', strokeColor: '#B379A7', textColor: '#FCE7F3' },
-  zheng: { id: 'zheng', name: '郑国', shortName: '郑', color: '#9E6E3B', strokeColor: '#D49E63', textColor: '#FEF3C7' },
-  chen: { id: 'chen', name: '陈国', shortName: '陈', color: '#6B7A54', strokeColor: '#9EB080', textColor: '#F0FDF4' },
-  wey: { id: 'wey', name: '卫国', shortName: '卫', color: '#6E5E82', strokeColor: '#9E8CB5', textColor: '#F3E8FF' },
+  // 秦尚黑（水德玄黑）
+  qin: { id: 'qin', name: '秦国', shortName: '秦', color: '#3D4654', strokeColor: '#8B9BB4', textColor: '#E2E8F0' },
+  // 楚尚赤（祝融火德 / 楚漆朱红）
+  chu: { id: 'chu', name: '楚国', shortName: '楚', color: '#A63A32', strokeColor: '#E06C63', textColor: '#FEE2E2' },
+  // 齐尚青（东方碧青 / 海青）
+  qi: { id: 'qi', name: '齐国', shortName: '齐', color: '#267365', strokeColor: '#4EB5A3', textColor: '#CCFBF1' },
+  // 赵（承晋绛脉 · 绛紫，与楚红/秦黑/燕蓝/魏金清晰区分）
+  zhao: { id: 'zhao', name: '赵国', shortName: '赵', color: '#7A4B8A', strokeColor: '#B57EC9', textColor: '#F3E8FF' },
+  // 魏（中原土德 · 琥珀鎏金）
+  wei: { id: 'wei', name: '魏国', shortName: '魏', color: '#A87C2D', strokeColor: '#DFB15B', textColor: '#FEF3C7' },
+  // 韩（三晋青铜 · 橄榄苍绿）
+  han: { id: 'han', name: '韩国', shortName: '韩', color: '#4F7742', strokeColor: '#82B370', textColor: '#ECFCCB' },
+  // 燕（北方玄青 · 靛蓝）
+  yan: { id: 'yan', name: '燕国', shortName: '燕', color: '#2F568F', strokeColor: '#6394D8', textColor: '#DBEAFE' },
+  // 东周（周人尚赤 · 王畿丹金，兼顾尚赤与王室标识且不与楚红混色）
+  zhou: { id: 'zhou', name: '东周', shortName: '周', color: '#C75B2A', strokeColor: '#F29463', textColor: '#FFEDD5' },
+  // 宋（殷商后裔 · 尚白月银）
+  song: { id: 'song', name: '宋国', shortName: '宋', color: '#9BA6B2', strokeColor: '#D8E1EB', textColor: '#F8FAFC' },
+  // 鲁（松柏青绿）
+  lu: { id: 'lu', name: '鲁国', shortName: '鲁', color: '#4B7D54', strokeColor: '#7FB889', textColor: '#DCFCE7' },
+  // 巴蜀（三星堆青铜苍翠）
+  shu: { id: 'shu', name: '巴蜀', shortName: '蜀', color: '#4E7351', strokeColor: '#82AB85', textColor: '#DCFCE7' },
+  // 吴（江南水师湖蓝）
+  wu: { id: 'wu', name: '吴国', shortName: '吴', color: '#2B6E8C', strokeColor: '#5BA9CC', textColor: '#E0F2FE' },
+  // 越（浙东翠黛青绿）
+  yue: { id: 'yue', name: '越国', shortName: '越', color: '#2E7860', strokeColor: '#5CB598', textColor: '#D1FAE5' },
+  // 晋（都绛 · 绛紫）
+  jin: { id: 'jin', name: '晋国', shortName: '晋', color: '#754A82', strokeColor: '#B27EC2', textColor: '#F3E8FF' },
+  // 郑（中原赭金）
+  zheng: { id: 'zheng', name: '郑国', shortName: '郑', color: '#9E7735', strokeColor: '#D6AC60', textColor: '#FEF3C7' },
+  // 陈（淮北草褐绿）
+  chen: { id: 'chen', name: '陈国', shortName: '陈', color: '#637A48', strokeColor: '#95B074', textColor: '#ECFCCB' },
+  // 卫（河内灰蓝）
+  wey: { id: 'wey', name: '卫国', shortName: '卫', color: '#4C6C8F', strokeColor: '#81A5CC', textColor: '#E0F2FE' },
 };
 
 export const GEO_REGIONS: Record<GeoRegionId, GeoRegionInfo> = {
@@ -156,42 +217,55 @@ export const GEO_REGIONS: Record<GeoRegionId, GeoRegionInfo> = {
   },
 };
 
-export const DEFAULT_CITY_GEO_REGION: Record<string, GeoRegionId> = {
-  city_xianyang: 'guanzhong',
-  city_yongcheng: 'guanzhong',
-  city_hanzhong: 'hanzhong',
-  city_chengdu: 'bashu',
-  city_jiangzhou: 'bashu',
-  city_luoyi: 'zhongyuan',
-  city_xinzheng: 'zhongyuan',
-  city_daliang: 'zhongyuan',
-  city_yewang: 'zhongyuan',
-  city_suiyang: 'zhongyuan',
-  city_shangdang: 'sanjin',
-  city_anyi: 'sanjin',
-  city_jinyang: 'sanjin',
-  city_daijun: 'sanjin',
-  city_handan: 'hebei',
-  city_ji: 'hebei',
-  city_xiadu: 'hebei',
-  city_xiangping: 'liaodong',
-  city_linzi: 'qilu',
-  city_jimo: 'qilu',
-  city_liaocheng: 'qilu',
-  city_qufu: 'qilu',
-  city_ju: 'qilu',
-  city_yingdu: 'jianghan',
-  city_wancheng: 'jianghan',
-  city_wujun: 'jianghan',
-  city_chenying: 'jianghuai',
-  city_shouchun: 'jianghuai',
-  city_changsha: 'xiangnan',
-  city_gusu: 'jiangnan',
-  city_kuaiji: 'jiangnan',
-};
+/**
+ * 依据中国自然山川地理分界（秦岭-大巴山、太行山、黄河龙门峡谷、桐柏-大别山、长江、淮河、山海关）
+ * 严格按经纬度坐标实时判定城池所属的自然地理大区，不依赖人工手动指定。
+ */
+export function inferGeoRegionFromLonLat(lon: number, lat: number): GeoRegionId {
+  // 1. 辽东平原：山海关/燕山东端以东、渤海以北
+  if (lon >= 119.6 && lat >= 38.6) return 'liaodong';
 
-export function getSettlementGeoRegionId(s: Settlement): GeoRegionId {
-  return s.geoRegionId ?? DEFAULT_CITY_GEO_REGION[s.id] ?? 'zhongyuan';
+  // 2. 巴蜀盆地：巫山三峡以西、米仓-大巴山以南
+  if (lon <= 109.15 && lat <= 32.35) return 'bashu';
+
+  // 3. 汉中谷地：秦岭主脊与大巴山之间，丹江口以西
+  if (lon <= 110.25 && lat > 32.35 && lat <= 33.85) return 'hanzhong';
+
+  // 4. 关中盆地：秦岭以北、黄河龙门-潼关南北峡谷以西
+  if (lon <= 110.55 && lat > 33.85) return 'guanzhong';
+
+  // 5. 三晋高原：黄河峡谷以东、太行山脉东北-西南走向脊线以西、中条-南太行崖缘以北
+  const taihangRidgeLon = 113.6 + (lat - 35.1) * 0.42;
+  if (lon > 110.55 && lon <= taihangRidgeLon && ((lon <= 112.45 && lat >= 34.85) || lat >= 35.35)) {
+    return 'sanjin';
+  }
+
+  // 6. 齐鲁海岱：济水-黄河下游以东、泗水-淮北分水岭以北、渤海南岸以南
+  if (lon >= 115.8 && lat >= 34.65 && lat <= 38.1) return 'qilu';
+
+  // 7. 河北平原：太行山以东、漳河-古黄河故道以北的华北平原北部
+  if (lat >= 35.85) return 'hebei';
+
+  // 8. 江南吴越：长江下游以南、太湖-钱塘江流域及皖南浙北丘陵
+  if ((lon >= 117.8 && lat <= 32.35) || (lon >= 116.6 && lat <= 31.35)) return 'jiangnan';
+
+  // 9. 湘南丘陵：洞庭湖与长江中游以南、武陵山以东
+  if (lat <= 29.75 && lon > 109.15 && lon < 116.6) return 'xiangnan';
+
+  // 10. 江汉平原：秦岭-伏牛山以南、桐柏-大别山以西的汉水与江汉-南阳盆地
+  if (lat < 33.85 && lon < 114.15) return 'jianghan';
+
+  // 11. 江淮平原：桐柏-大别山以东、淮河-颍水流域至长江北岸
+  if (lon >= 114.15 && ((lon < 116.0 && lat < 34.08) || (lon >= 116.0 && lat < 34.65))) {
+    return 'jianghuai';
+  }
+
+  // 12. 中原腹地：伊洛盆地、河内与豫东黄淮冲积扇核心区
+  return 'zhongyuan';
+}
+
+export function getSettlementGeoRegionId(s: Pick<Settlement, 'lon' | 'lat'>): GeoRegionId {
+  return inferGeoRegionFromLonLat(s.lon, s.lat);
 }
 
 export const INITIAL_SETTLEMENTS: Settlement[] = [

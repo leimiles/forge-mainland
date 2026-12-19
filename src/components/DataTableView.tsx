@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { MapPin, Search } from 'lucide-react';
-import { FACTIONS, getRouteDisplayName } from '../data/warringStatesData';
+import { ERA_ACTIVE_FACTIONS, FACTIONS, getRouteDisplayName } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
 import { computeRouteMetrics } from '../engine/voronoiEngine';
 import {
@@ -58,15 +58,24 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
   );
 
   const activeFactions = useMemo(() => {
-    const set = new Set<FactionId>();
-    settlements.forEach((s) => set.add(s.factionByEra[era]));
-    return Array.from(set);
+    const present = new Set<FactionId>();
+    settlements.forEach((s) => present.add(s.factionByEra[era]));
+    const ordered = ERA_ACTIVE_FACTIONS[era].filter((fid) => present.has(fid));
+    for (const fid of present) {
+      if (!ordered.includes(fid)) ordered.push(fid);
+    }
+    return ordered;
   }, [settlements, era]);
+
+  const effectiveFactionFilter: FactionId | 'all' =
+    factionFilter !== 'all' && !activeFactions.includes(factionFilter) ? 'all' : factionFilter;
 
   const filteredSettlements = useMemo(() => {
     const q = query.trim().toLowerCase();
     return settlements.filter((s) => {
-      if (factionFilter !== 'all' && s.factionByEra[era] !== factionFilter) return false;
+      if (effectiveFactionFilter !== 'all' && s.factionByEra[era] !== effectiveFactionFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
@@ -74,7 +83,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [settlements, query, factionFilter, era]);
+  }, [settlements, query, effectiveFactionFilter, era]);
 
   const filteredChokepoints = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -133,7 +142,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
         <div className="flex items-center gap-3">
           {subTab === 'settlements' && (
             <select
-              value={factionFilter}
+              value={effectiveFactionFilter}
               onChange={(e) => setFactionFilter(e.target.value as FactionId | 'all')}
               className="px-2.5 py-1.5 text-xs bg-[#090F16] border border-[#243040] rounded text-[#CBD5E1] focus:outline-none focus:border-[#D99B26]"
             >

@@ -15,8 +15,6 @@ import { CameraTarget, MapCanvas } from './components/MapCanvas';
 import { SchemaView } from './components/SchemaView';
 import {
   ERA_METADATA,
-  GEO_REGIONS,
-  getSettlementGeoRegionId,
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
@@ -34,7 +32,6 @@ import {
   Chokepoint,
   EraId,
   FactionId,
-  GeoRegionId,
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
@@ -211,16 +208,6 @@ export default function App() {
   const handleAddSettlement = (lon: number, lat: number) => {
     const idx = settlements.length + 1;
     const id = `city_custom_${Date.now().toString(36).slice(-4)}`;
-    // Inherit geographic macro-region from nearest existing settlement
-    let nearest = settlements[0];
-    let bestDist = Infinity;
-    for (const s of settlements) {
-      const d = Math.hypot(s.lon - lon, s.lat - lat);
-      if (d < bestDist) {
-        bestDist = d;
-        nearest = s;
-      }
-    }
     const newCity: Settlement = {
       id,
       name: `新城${idx}`,
@@ -234,7 +221,6 @@ export default function App() {
         sanjia_fenjin: 'zhou',
         zhanguo_qixiong: 'qin',
       },
-      geoRegionId: nearest ? getSettlementGeoRegionId(nearest) : 'zhongyuan',
       provinceRgb: randomDistinctRgb(idx + Date.now()),
     };
     setSettlements((prev) => [...prev, newCity]);
@@ -457,11 +443,6 @@ export default function App() {
         if (ft === 'settlement' && f.geometry?.type === 'Point') {
           const [lon, lat] = f.geometry.coordinates;
           const activeF = (f.properties.faction_active || 'zhou') as FactionId;
-          const rawRegionId = f.properties.geo_region_id;
-          const validRegionId: GeoRegionId | undefined =
-            typeof rawRegionId === 'string' && rawRegionId in GEO_REGIONS
-              ? (rawRegionId as GeoRegionId)
-              : undefined;
           nextSettlements.push({
             id: String(f.id || `city_${nextSettlements.length + 1}`),
             name: String(f.properties.name || '未命名城池'),
@@ -478,7 +459,6 @@ export default function App() {
                     sanjia_fenjin: activeF,
                     zhanguo_qixiong: activeF,
                   },
-            geoRegionId: validRegionId,
             provinceRgb: Array.isArray(f.properties.province_rgb)
               ? f.properties.province_rgb
               : randomDistinctRgb(nextSettlements.length + 10),

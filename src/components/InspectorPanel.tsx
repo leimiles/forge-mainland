@@ -1,6 +1,8 @@
 import React from 'react';
 import { Compass, Trash2 } from 'lucide-react';
 import {
+  ERA_ACTIVE_FACTIONS,
+  ERA_METADATA,
   FACTIONS,
   GEO_REGIONS,
   getRouteDisplayName,
@@ -16,7 +18,6 @@ import {
   DEMGrid,
   EraId,
   FactionId,
-  GeoRegionId,
   RouteEdge,
   RouteNameSource,
   RouteType,
@@ -258,6 +259,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <span className="text-[#8B9BB0]">当前时期势力</span>
               <select
                 value={activeFaction}
+                title={`按「${ERA_METADATA[era].label} (${ERA_METADATA[era].year})」史实存续势力过滤`}
                 onChange={(e) =>
                   onUpdateSettlement(st.id, {
                     factionByEra: {
@@ -268,32 +270,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }
                 className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
               >
-                {Object.values(FACTIONS).map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
+                {(ERA_ACTIVE_FACTIONS[era].includes(activeFaction)
+                  ? ERA_ACTIVE_FACTIONS[era]
+                  : [...ERA_ACTIVE_FACTIONS[era], activeFaction]
+                ).map((fid) => {
+                  const f = FACTIONS[fid];
+                  return (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  );
+                })}
               </select>
             </label>
 
-            <label className="flex flex-col gap-1">
+            <div
+              className="flex flex-col gap-1"
+              title="按当前经纬度与自然山川分界自动判定，拖动或修改坐标后实时更新"
+            >
               <span className="text-[#8B9BB0]">所属地理区块</span>
-              <select
-                value={getSettlementGeoRegionId(st)}
-                onChange={(e) =>
-                  onUpdateSettlement(st.id, {
-                    geoRegionId: e.target.value as GeoRegionId,
-                  })
-                }
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
-              >
-                {Object.values(GEO_REGIONS).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
+                {GEO_REGIONS[getSettlementGeoRegionId(st)].name}
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">

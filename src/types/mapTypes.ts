@@ -81,7 +81,6 @@ export interface Settlement {
   tier: SettlementTier;
   voronoiWeight: number;
   factionByEra: Record<EraId, FactionId>;
-  geoRegionId?: GeoRegionId;
   provinceRgb: [number, number, number];
   note?: string;
 }
