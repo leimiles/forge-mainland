@@ -44,7 +44,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v5';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v6';
 
 interface SavedDraft {
   settlements: Settlement[];
@@ -129,7 +129,7 @@ export default function App() {
   const [layers, setLayers] = useState<LayerVisibility>(DEFAULT_LAYERS);
   const [renderMode, setRenderMode] = useState<MapRenderMode>('hybrid');
   const [toolMode, setToolMode] = useState<ToolMode>('select');
-  const [selected, setSelected] = useState<SelectedEntity>({ kind: 'settlement', id: 'city_xianyang' });
+  const [selected, setSelected] = useState<SelectedEntity>(null);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [rawDemRaster, setRawDemRaster] = useState<RawElevationRaster | null>(null);
@@ -407,7 +407,7 @@ export default function App() {
     setConfig(DEFAULT_VORONOI_CONFIG);
     setLayers(DEFAULT_LAYERS);
     setRenderMode('hybrid');
-    setSelected({ kind: 'settlement', id: 'city_xianyang' });
+    setSelected(null);
     localStorage.removeItem(STORAGE_KEY);
     if (isCustomDem) {
       setIsCustomDem(false);

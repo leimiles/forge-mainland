@@ -1,5 +1,10 @@
 import React from 'react';
-import { Compass, Trash2 } from 'lucide-react';
+import { Compass, Trash2, X } from 'lucide-react';
+import {
+  FACTION_LIFESPAN_NOTES,
+  GEO_REGION_DETAILS,
+  getFactionEraProfile,
+} from '../data/factionEraProfiles';
 import {
   ERA_ACTIVE_FACTIONS,
   ERA_METADATA,
@@ -18,6 +23,7 @@ import {
   DEMGrid,
   EraId,
   FactionId,
+  GeoRegionId,
   RouteEdge,
   RouteNameSource,
   RouteType,
@@ -113,7 +119,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div>
           <h2 className="text-sm font-semibold text-[#E6EDF3]">属性与拓扑校准</h2>
           <p className="mt-1.5 text-xs text-[#8B9BB0] leading-relaxed">
-            在左侧地图点击任意城池、关隘或道路即可编辑属性，直接拖拽点位可实时重算 Voronoi 疆域与邻接关系。
+            在左侧地图点击城池、关隘、道路可编辑属性；点击势力疆域或地理区块可查看该时期的史实与地理概况。
           </p>
         </div>
 
@@ -187,6 +193,538 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     );
   }
 
+  // Faction Era Overview Inspector (点击势力领地 / 势力概况)
+  if (selected.kind === 'faction') {
+    const faction = FACTIONS[selected.id];
+    if (!faction) return null;
+
+    const eraMeta = ERA_METADATA[era];
+    const profile = getFactionEraProfile(era, faction.id);
+    const memberSettlements = settlements
+      .filter((s) => s.factionByEra[era] === faction.id)
+      .sort((a, b) => {
+        const tierRank: Record<SettlementTier, number> = {
+          imperial: 0,
+          capital: 1,
+          fortress: 2,
+          town: 3,
+        };
+        return tierRank[a.tier] - tierRank[b.tier];
+      });
+
+    const totalMapArea = Object.values(voronoi.statsById).reduce(
+      (sum, st) => sum + st.areaKm2Approx,
+      0
+    );
+    let totalAreaKm2 = 0;
+    let totalPixels = 0;
+    let plainW = 0;
+    let hillW = 0;
+    let mountainW = 0;
+    let riverW = 0;
+
+    const regionCounts = new Map<GeoRegionId, number>();
+    const neighborFactionBorders = new Map<
+      FactionId,
+      { borderPixels: number; hasMountainBarrier: boolean; hasRiverBarrier: boolean }
+    >();
+
+    for (const s of memberSettlements) {
+      const rid = getSettlementGeoRegionId(s);
+      regionCounts.set(rid, (regionCounts.get(rid) || 0) + 1);
+      const st = voronoi.statsById[s.id];
+      if (!st) continue;
+      totalAreaKm2 += st.areaKm2Approx;
+      totalPixels += st.pixelCount;
+      plainW += st.terrainComposition.plain * st.pixelCount;
+      hillW += st.terrainComposition.hill * st.pixelCount;
+      mountainW += st.terrainComposition.mountain * st.pixelCount;
+      riverW += st.terrainComposition.water * st.pixelCount;
+
+      for (const adj of st.adjacencies) {
+        const nb = settlementsById[adj.neighborId];
+        if (!nb) continue;
+        const nbFaction = nb.factionByEra[era];
+        if (nbFaction === faction.id) continue;
+        const cur = neighborFactionBorders.get(nbFaction) || {
+          borderPixels: 0,
+          hasMountainBarrier: false,
+          hasRiverBarrier: false,
+        };
+        cur.borderPixels += adj.borderLengthPx;
+        if (adj.borderType === 'mountain_ridge') cur.hasMountainBarrier = true;
+        if (adj.borderType === 'river') cur.hasRiverBarrier = true;
+        neighborFactionBorders.set(nbFaction, cur);
+      }
+    }
+
+    const areaSharePct = totalMapArea > 0 ? ((totalAreaKm2 / totalMapArea) * 100).toFixed(1) : '0.0';
+    const terrainShare =
+      totalPixels > 0
+        ? {
+            plain: Math.round((plainW / totalPixels) * 100),
+            hill: Math.round((hillW / totalPixels) * 100),
+            mountain: Math.round((mountainW / totalPixels) * 100),
+            river: Math.round((riverW / totalPixels) * 100),
+          }
+        : { plain: 0, hill: 0, mountain: 0, river: 0 };
+
+    const coveredRegions = Array.from(regionCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const sortedNeighbors = Array.from(neighborFactionBorders.entries()).sort(
+      (a, b) => b[1].borderPixels - a[1].borderPixels
+    );
+
+    return (
+      <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className="w-1 self-stretch rounded-full shrink-0 mt-0.5"
+              style={{ backgroundColor: faction.strokeColor }}
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#8B9BB0]">
+                {eraMeta.label} · {eraMeta.year}
+              </div>
+              <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{faction.name}</h2>
+              <div className="text-[11px] text-[#D99B26] mt-0.5">
+                {profile ? profile.status : '本时期未立国或已并灭'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelect(null)}
+            title="返回总览"
+            className="p-1.5 text-[#7D8FA6] hover:text-[#E6EDF3] hover:bg-[#1B2635] rounded transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Historical Era Profile */}
+        {profile ? (
+          <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-3 text-xs">
+            <div className="text-xs font-medium text-[#94A3B8]">当期史实概况</div>
+            <div className="grid grid-cols-1 gap-2 bg-[#0C131B] border border-[#1E293B] rounded p-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[#64748B] shrink-0">当期君主</span>
+                <span className="text-[#E6EDF3] text-right">{profile.ruler}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 border-t border-[#172130] pt-1.5">
+                <span className="text-[#64748B] shrink-0">当期都城</span>
+                <span className="text-[#CBD5E1] text-right">{profile.capital}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 border-t border-[#172130] pt-1.5">
+                <span className="text-[#64748B] shrink-0">地缘依托</span>
+                <span className="text-[#CBD5E1] text-right">{profile.geoBase}</span>
+              </div>
+            </div>
+
+            <p className="text-[#CBD5E1] leading-relaxed">{profile.summary}</p>
+
+            <div className="flex flex-col gap-1.5 pt-1">
+              <div className="text-[11px] font-medium text-[#8B9BB0]">当期标志史事</div>
+              <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+                {profile.keyEvents.map((ev, i) => (
+                  <div key={i} className="py-1.5 text-[11px] text-[#94A3B8] leading-relaxed">
+                    {ev}
+                  </div>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#64748B] pt-0.5">考据：{profile.sources}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2 text-xs">
+            <div className="text-xs font-medium text-[#94A3B8]">存续考据</div>
+            <p className="text-[#94A3B8] leading-relaxed">{FACTION_LIFESPAN_NOTES[faction.id]}</p>
+          </div>
+        )}
+
+        {/* Live Spatial Territory Metrics */}
+        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-3">
+          <div className="text-xs font-medium text-[#94A3B8]">当前舆图实测疆域</div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <div className="text-[#64748B]">实控城池</div>
+              <div className="text-sm font-mono font-semibold text-[#E6EDF3] tabular-nums mt-0.5">
+                {memberSettlements.length} 座
+              </div>
+            </div>
+            <div>
+              <div className="text-[#64748B]">演算疆域面积</div>
+              <div className="text-sm font-mono font-semibold text-[#E6EDF3] tabular-nums mt-0.5">
+                {totalAreaKm2.toLocaleString()} km²
+                <span className="text-[10px] text-[#7D8FA6] font-normal ml-1">
+                  ({areaSharePct}%)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {totalPixels > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[11px] text-[#8B9BB0]">
+                <span>疆域地形构成</span>
+                <span className="font-mono tabular-nums text-[#CBD5E1]">
+                  平原 {terrainShare.plain}% · 山地 {terrainShare.mountain}%
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#0B1117]">
+                <div
+                  style={{ width: `${terrainShare.plain}%` }}
+                  className="bg-[#5A7B56]"
+                  title={`平原 ${terrainShare.plain}%`}
+                />
+                <div
+                  style={{ width: `${terrainShare.hill}%` }}
+                  className="bg-[#A3854F]"
+                  title={`丘陵 ${terrainShare.hill}%`}
+                />
+                <div
+                  style={{ width: `${terrainShare.mountain}%` }}
+                  className="bg-[#8A5A44]"
+                  title={`山地 ${terrainShare.mountain}%`}
+                />
+                <div
+                  style={{ width: `${terrainShare.river}%` }}
+                  className="bg-[#3B82A6]"
+                  title={`水泽 ${terrainShare.river}%`}
+                />
+              </div>
+            </div>
+          )}
+
+          {coveredRegions.length > 0 && (
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              <div className="text-[11px] text-[#64748B]">所跨自然地理区块</div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                {coveredRegions.map(([rid, cnt]) => (
+                  <button
+                    key={rid}
+                    type="button"
+                    onClick={() => onSelect({ kind: 'geoRegion', id: rid })}
+                    className="text-[#CBD5E1] hover:text-[#F5D38E] transition-colors cursor-pointer"
+                  >
+                    {GEO_REGIONS[rid].name}
+                    <span className="text-[10px] text-[#64748B] font-mono tabular-nums ml-0.5">
+                      ({cnt})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Controlled Settlements */}
+        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
+          <div className="text-xs font-medium text-[#94A3B8]">
+            本时期所辖城池 ({memberSettlements.length})
+          </div>
+          {memberSettlements.length === 0 ? (
+            <div className="text-[11px] text-[#64748B]">当前剧本切片中该势力无在图城池。</div>
+          ) : (
+            <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+              {memberSettlements.map((s) => {
+                const stStats = voronoi.statsById[s.id];
+                const rid = getSettlementGeoRegionId(s);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      onSelect({ kind: 'settlement', id: s.id });
+                      onJumpCamera(s.lon, s.lat, 1.8);
+                    }}
+                    className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                      <span className="text-[10px] text-[#7D8FA6] ml-1.5">
+                        {TIER_LABELS[s.tier]} · {GEO_REGIONS[rid].name}
+                      </span>
+                    </div>
+                    <span className="font-mono tabular-nums text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                      {stStats ? `${stStats.areaKm2Approx.toLocaleString()} km²` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Neighboring Factions */}
+        {sortedNeighbors.length > 0 && (
+          <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
+            <div className="text-xs font-medium text-[#94A3B8]">
+              接壤邻国 ({sortedNeighbors.length})
+            </div>
+            <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+              {sortedNeighbors.map(([nfid, info]) => {
+                const nf = FACTIONS[nfid];
+                return (
+                  <button
+                    key={nfid}
+                    type="button"
+                    onClick={() => onSelect({ kind: 'faction', id: nfid })}
+                    className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+                  >
+                    <span className="flex items-center gap-2 text-[#E6EDF3]">
+                      <span
+                        className="w-2 h-2 rounded-xs shrink-0"
+                        style={{ backgroundColor: nf.strokeColor }}
+                      />
+                      <span>{nf.name}</span>
+                    </span>
+                    <span className="text-[11px] text-[#7D8FA6]">
+                      {info.hasMountainBarrier
+                        ? '山脉阻隔'
+                        : info.hasRiverBarrier
+                          ? '河泽分界'
+                          : '平原接壤'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </aside>
+    );
+  }
+
+  // Geographic Macro-Region Overview Inspector (点击自然地理区块)
+  if (selected.kind === 'geoRegion') {
+    const region = GEO_REGIONS[selected.id];
+    const detail = GEO_REGION_DETAILS[selected.id];
+    if (!region || !detail) return null;
+
+    const regionSettlements = settlements.filter((s) => getSettlementGeoRegionId(s) === region.id);
+    const totalMapArea = Object.values(voronoi.statsById).reduce(
+      (sum, st) => sum + st.areaKm2Approx,
+      0
+    );
+    let totalAreaKm2 = 0;
+    let totalPixels = 0;
+    let plainW = 0;
+    let hillW = 0;
+    let mountainW = 0;
+    let riverW = 0;
+    let minElev = Infinity;
+    let maxElev = -Infinity;
+
+    const factionCounts = new Map<FactionId, number>();
+    const neighborRegions = new Map<GeoRegionId, number>();
+
+    for (const s of regionSettlements) {
+      const fid = s.factionByEra[era];
+      factionCounts.set(fid, (factionCounts.get(fid) || 0) + 1);
+
+      const e = sampleElevationAt(dem, s.lon, s.lat);
+      if (e < minElev) minElev = e;
+      if (e > maxElev) maxElev = e;
+
+      const st = voronoi.statsById[s.id];
+      if (!st) continue;
+      totalAreaKm2 += st.areaKm2Approx;
+      totalPixels += st.pixelCount;
+      plainW += st.terrainComposition.plain * st.pixelCount;
+      hillW += st.terrainComposition.hill * st.pixelCount;
+      mountainW += st.terrainComposition.mountain * st.pixelCount;
+      riverW += st.terrainComposition.water * st.pixelCount;
+
+      for (const adj of st.adjacencies) {
+        const nb = settlementsById[adj.neighborId];
+        if (!nb) continue;
+        const nbRid = getSettlementGeoRegionId(nb);
+        if (nbRid === region.id) continue;
+        neighborRegions.set(nbRid, (neighborRegions.get(nbRid) || 0) + adj.borderLengthPx);
+      }
+    }
+
+    const areaSharePct = totalMapArea > 0 ? ((totalAreaKm2 / totalMapArea) * 100).toFixed(1) : '0.0';
+    const terrainShare =
+      totalPixels > 0
+        ? {
+            plain: Math.round((plainW / totalPixels) * 100),
+            hill: Math.round((hillW / totalPixels) * 100),
+            mountain: Math.round((mountainW / totalPixels) * 100),
+            river: Math.round((riverW / totalPixels) * 100),
+          }
+        : { plain: 0, hill: 0, mountain: 0, river: 0 };
+
+    const sortedFactions = Array.from(factionCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const sortedNeighborRegions = Array.from(neighborRegions.entries()).sort((a, b) => b[1] - a[1]);
+
+    return (
+      <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className="w-1 self-stretch rounded-full shrink-0 mt-0.5"
+              style={{ backgroundColor: region.strokeColor }}
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] text-[#8B9BB0]">自然地理大区 · 山川恒定分区</div>
+              <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{region.name}</h2>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelect(null)}
+            title="返回总览"
+            className="p-1.5 text-[#7D8FA6] hover:text-[#E6EDF3] hover:bg-[#1B2635] rounded transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <p className="text-xs text-[#CBD5E1] leading-relaxed">{region.summary}</p>
+
+        {/* Physical Geography Profile */}
+        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2.5 text-xs">
+          <div className="text-xs font-medium text-[#94A3B8]">山川形胜与地理格局</div>
+          <div className="flex flex-col gap-2 bg-[#0C131B] border border-[#1E293B] rounded p-2.5">
+            <div>
+              <div className="text-[11px] text-[#64748B]">自然疆界</div>
+              <div className="text-[#CBD5E1] mt-0.5 leading-relaxed">{detail.boundaries}</div>
+            </div>
+            <div className="border-t border-[#172130] pt-1.5">
+              <div className="text-[11px] text-[#64748B]">主干水系</div>
+              <div className="text-[#CBD5E1] mt-0.5 leading-relaxed">{detail.watershed}</div>
+            </div>
+            <div className="border-t border-[#172130] pt-1.5">
+              <div className="text-[11px] text-[#64748B]">锁钥关津</div>
+              <div className="text-[#E5A93B] mt-0.5">{detail.keyPasses.join(' · ')}</div>
+            </div>
+          </div>
+          <p className="text-[#94A3B8] leading-relaxed">{detail.strategicRole}</p>
+        </div>
+
+        {/* Quantitative Geography Summary */}
+        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-3">
+          <div className="text-xs font-medium text-[#94A3B8]">本区实时统计</div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <div className="text-[#64748B]">区内城池</div>
+              <div className="text-sm font-mono font-semibold text-[#E6EDF3] tabular-nums mt-0.5">
+                {regionSettlements.length} 座
+              </div>
+            </div>
+            <div>
+              <div className="text-[#64748B]">区域面积</div>
+              <div className="text-sm font-mono font-semibold text-[#E6EDF3] tabular-nums mt-0.5">
+                {totalAreaKm2.toLocaleString()} km²
+                <span className="text-[10px] text-[#7D8FA6] font-normal ml-1">
+                  ({areaSharePct}%)
+                </span>
+              </div>
+            </div>
+            {regionSettlements.length > 0 && (
+              <div className="col-span-2">
+                <div className="text-[#64748B]">城池海拔区间</div>
+                <div className="text-xs font-mono text-[#CBD5E1] tabular-nums mt-0.5">
+                  {minElev === maxElev ? `${minElev}m` : `${minElev}m – ${maxElev}m`}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {totalPixels > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex justify-between text-[11px] text-[#8B9BB0]">
+                <span>地形占比</span>
+                <span className="font-mono tabular-nums text-[#CBD5E1]">
+                  平原 {terrainShare.plain}% · 山地 {terrainShare.mountain}%
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-sm overflow-hidden flex bg-[#0B1117]">
+                <div style={{ width: `${terrainShare.plain}%` }} className="bg-[#5A7B56]" />
+                <div style={{ width: `${terrainShare.hill}%` }} className="bg-[#A3854F]" />
+                <div style={{ width: `${terrainShare.mountain}%` }} className="bg-[#8A5A44]" />
+                <div style={{ width: `${terrainShare.river}%` }} className="bg-[#3B82A6]" />
+              </div>
+            </div>
+          )}
+
+          {sortedFactions.length > 0 && (
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              <div className="text-[11px] text-[#64748B]">
+                {ERA_METADATA[era].label}（{ERA_METADATA[era].year}）割据势力
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                {sortedFactions.map(([fid, cnt]) => (
+                  <button
+                    key={fid}
+                    type="button"
+                    onClick={() => onSelect({ kind: 'faction', id: fid })}
+                    className="flex items-center gap-1.5 text-[#E6EDF3] hover:text-[#F5D38E] transition-colors cursor-pointer"
+                  >
+                    <span
+                      className="w-2 h-2 rounded-xs shrink-0"
+                      style={{ backgroundColor: FACTIONS[fid].strokeColor }}
+                    />
+                    <span>{FACTIONS[fid].name}</span>
+                    <span className="text-[10px] text-[#64748B] font-mono tabular-nums">
+                      ({cnt})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Settlements in this Region */}
+        <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
+          <div className="text-xs font-medium text-[#94A3B8]">
+            区内城池 ({regionSettlements.length})
+          </div>
+          <div className="flex flex-col divide-y divide-[#1D2736] border-y border-[#1D2736]">
+            {regionSettlements.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => {
+                  onSelect({ kind: 'settlement', id: s.id });
+                  onJumpCamera(s.lon, s.lat, 1.8);
+                }}
+                className="py-2 px-1 flex items-center justify-between text-xs hover:bg-[#172130] transition-colors cursor-pointer text-left"
+              >
+                <span className="text-[#E6EDF3] font-medium">{s.name}</span>
+                <span className="text-[11px] text-[#8B9BB0]">
+                  {FACTIONS[s.factionByEra[era]].name} · {sampleElevationAt(dem, s.lon, s.lat)}m
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Neighboring GeoRegions */}
+        {sortedNeighborRegions.length > 0 && (
+          <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2">
+            <div className="text-xs font-medium text-[#94A3B8]">毗邻地理区块</div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1.5 text-xs">
+              {sortedNeighborRegions.map(([nrid]) => (
+                <button
+                  key={nrid}
+                  type="button"
+                  onClick={() => onSelect({ kind: 'geoRegion', id: nrid })}
+                  className="text-[#CBD5E1] hover:text-[#F5D38E] transition-colors cursor-pointer"
+                >
+                  {GEO_REGIONS[nrid].name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
+    );
+  }
+
   // Settlement Inspector
   if (selected.kind === 'settlement') {
     const st = settlementsById[selected.id];
@@ -256,7 +794,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">当前时期势力</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[#8B9BB0]">当前时期势力</span>
+                <button
+                  type="button"
+                  onClick={() => onSelect({ kind: 'faction', id: activeFaction })}
+                  className="text-[10px] text-[#D99B26] hover:text-[#F5D38E] cursor-pointer"
+                >
+                  势力概况
+                </button>
+              </div>
               <select
                 value={activeFaction}
                 title={`按「${ERA_METADATA[era].label} (${ERA_METADATA[era].year})」史实存续势力过滤`}
@@ -288,7 +835,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               className="flex flex-col gap-1"
               title="按当前经纬度与自然山川分界自动判定，拖动或修改坐标后实时更新"
             >
-              <span className="text-[#8B9BB0]">所属地理区块</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[#8B9BB0]">所属地理区块</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelect({ kind: 'geoRegion', id: getSettlementGeoRegionId(st) })
+                  }
+                  className="text-[10px] text-[#D99B26] hover:text-[#F5D38E] cursor-pointer"
+                >
+                  大区概况
+                </button>
+              </div>
               <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
                 {GEO_REGIONS[getSettlementGeoRegionId(st)].name}
               </div>

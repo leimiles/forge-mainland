@@ -170,19 +170,19 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     {
       key: 'geojson',
       title: '全量 GeoJSON 主数据',
-      subtitle: '含城池、关隘、水陆双通道（带逐段阻力）、辖区面、古河道、古泽、山脉与 12 大地理区块',
+      subtitle: '含城池、关隘、水陆双通道（带逐段阻力）、辖区面、河山古泽、当期势力考据与 12 大地理区块详述',
       filename: `warring_states_${era}_master.geojson`,
     },
     {
       key: 'raster_regions',
       title: '地理区块与高清栅格包',
-      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 海拔图与 12 大地理区块清单`,
+      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 海拔图，以及当期势力与 12 大地理区块清单`,
       filename: 'manifest.json + 3×PNG',
     },
     {
       key: 'engine',
       title: 'SLG 引擎运行时拓扑',
-      subtitle: '供 Unity / Unreal / Godot 读取的完整图结构，含大区、通道命名、路段难度与自然河山坐标',
+      subtitle: '供 Unity / Unreal / Godot 读取的完整图结构，含当期势力档案、地理大区、通道难度与自然河山坐标',
       filename: `slg_runtime_topology_${era}.json`,
     },
     {

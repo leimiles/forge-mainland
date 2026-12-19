@@ -63,6 +63,16 @@ export interface FactionInfo {
   textColor: string;
 }
 
+export interface FactionEraProfile {
+  ruler: string;
+  capital: string;
+  geoBase: string;
+  status: string;
+  summary: string;
+  keyEvents: string[];
+  sources: string;
+}
+
 export interface GeoRegionInfo {
   id: GeoRegionId;
   name: string;
@@ -70,6 +80,13 @@ export interface GeoRegionInfo {
   strokeColor: string;
   textColor: string;
   summary: string;
+}
+
+export interface GeoRegionDetail {
+  boundaries: string;
+  watershed: string;
+  keyPasses: string[];
+  strategicRole: string;
 }
 
 export interface Settlement {
@@ -218,4 +235,6 @@ export type SelectedEntity =
   | { kind: 'settlement'; id: string }
   | { kind: 'chokepoint'; id: string }
   | { kind: 'route'; id: string }
+  | { kind: 'faction'; id: FactionId }
+  | { kind: 'geoRegion'; id: GeoRegionId }
   | null;

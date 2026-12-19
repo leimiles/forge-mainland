@@ -261,6 +261,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       selected?.kind === 'settlement'
         ? settlements.findIndex((s) => s.id === selected.id)
         : -1;
+    const selectedFactionId = selected?.kind === 'faction' ? selected.id : null;
+    const selectedGeoRegionId = selected?.kind === 'geoRegion' ? selected.id : null;
 
     const elevArr = useHD ? dem.hdVisual!.elevation : dem.elevation;
     const landArr = useHD ? dem.hdVisual!.isLand : dem.isLand;
@@ -395,13 +397,27 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         if (renderMode === 'hybrid' && owner >= 0) {
           if (layers.geoRegions) {
             const [gr, gg, gb] = geoRegionRgbByOwner[owner];
-            const alpha = owner === selectedOwnerIdx ? 0.56 : 0.42;
+            const alpha =
+              selectedGeoRegionId !== null
+                ? geoRegionIdByOwner[owner] === selectedGeoRegionId
+                  ? 0.58
+                  : 0.22
+                : owner === selectedOwnerIdx
+                  ? 0.56
+                  : 0.42;
             r = r * (1 - alpha) + gr * alpha;
             g = g * (1 - alpha) + gg * alpha;
             b = b * (1 - alpha) + gb * alpha;
           } else if (layers.voronoiFill) {
             const [fr, fg, fb] = factionRgbByOwner[owner];
-            const alpha = owner === selectedOwnerIdx ? 0.52 : 0.34;
+            const alpha =
+              selectedFactionId !== null
+                ? factionIdByOwner[owner] === selectedFactionId
+                  ? 0.54
+                  : 0.16
+                : owner === selectedOwnerIdx
+                  ? 0.52
+                  : 0.34;
             r = r * (1 - alpha) + fr * alpha;
             g = g * (1 - alpha) + fg * alpha;
             b = b * (1 - alpha) + fb * alpha;
@@ -449,7 +465,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               (nU >= 0 && nU !== owner && geoRegionIdByOwner[nU] !== myRegion);
 
             const isSelectedBorder = layers.settlements && owner === selectedOwnerIdx;
-            if (isSelectedBorder) {
+            const isSelectedFactionOuter =
+              selectedFactionId !== null && myFaction === selectedFactionId && isNationalBorder;
+            const isSelectedRegionOuter =
+              selectedGeoRegionId !== null && myRegion === selectedGeoRegionId && isGeoRegionBorder;
+            if (isSelectedBorder || isSelectedFactionOuter || isSelectedRegionOuter) {
               r = 240;
               g = 186;
               b = 68;
@@ -1149,10 +1169,64 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
     const drag = dragStateRef.current;
     if (drag.type === 'pan' && !drag.moved && toolMode === 'select') {
-      onSelect(null);
+      const [wx, wy] = clientToWorld(e.clientX, e.clientY);
+      const [lon, lat] = worldToLonLat(wx, wy);
+
+      let resolved = false;
+      if (
+        lon >= CHINA_BOUNDS.lonMin &&
+        lon <= CHINA_BOUNDS.lonMax &&
+        lat >= CHINA_BOUNDS.latMin &&
+        lat <= CHINA_BOUNDS.latMax
+      ) {
+        const [gx, gy] = lonLatToGrid(lon, lat, dem.width, dem.height, dem.bounds);
+        const ix = Math.max(0, Math.min(dem.width - 1, Math.round(gx)));
+        const iy = Math.max(0, Math.min(dem.height - 1, Math.round(gy)));
+        const idx = iy * dem.width + ix;
+        const owner = voronoi.ownerIndex[idx];
+
+        let exactLand = dem.isLand[idx] === 1;
+        if (dem.hdVisual) {
+          const [hx, hy] = lonLatToGrid(
+            lon,
+            lat,
+            dem.hdVisual.width,
+            dem.hdVisual.height,
+            dem.bounds
+          );
+          const hix = Math.max(0, Math.min(dem.hdVisual.width - 1, Math.round(hx)));
+          const hiy = Math.max(0, Math.min(dem.hdVisual.height - 1, Math.round(hy)));
+          exactLand = dem.hdVisual.isLand[hiy * dem.hdVisual.width + hix] === 1;
+        }
+
+        const ownerSettlement = exactLand && owner >= 0 ? settlements[owner] : undefined;
+        if (ownerSettlement) {
+          if (layers.geoRegions) {
+            const rid = getSettlementGeoRegionId(ownerSettlement);
+            onSelect(
+              selected?.kind === 'geoRegion' && selected.id === rid
+                ? null
+                : { kind: 'geoRegion', id: rid }
+            );
+            resolved = true;
+          } else if (layers.voronoiFill || renderMode === 'province_id') {
+            const fid = ownerSettlement.factionByEra[era];
+            onSelect(
+              selected?.kind === 'faction' && selected.id === fid
+                ? null
+                : { kind: 'faction', id: fid }
+            );
+            resolved = true;
+          }
+        }
+      }
+
+      if (!resolved) {
+        onSelect(null);
+      }
     }
     dragStateRef.current.type = null;
   };
@@ -1697,7 +1771,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <g className="pointer-events-none">
               {geoRegionLabels.map((gl) => {
                 const scaledSize = gl.fontSize / Math.pow(zoom, 0.35);
-                const opacity = layers.settlements ? 0.68 : 0.96;
+                const isSel = selected?.kind === 'geoRegion' && selected.id === gl.regionId;
+                const hasRegionSel = selected?.kind === 'geoRegion';
+                const opacity = isSel
+                  ? 1
+                  : hasRegionSel
+                    ? 0.32
+                    : layers.settlements
+                      ? 0.68
+                      : 0.96;
                 return (
                   <text
                     key={gl.regionId}
@@ -1705,16 +1787,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     y={gl.y}
                     textAnchor="middle"
                     dominantBaseline="central"
-                    fill={gl.color}
+                    fill={isSel ? '#FEF08A' : gl.color}
                     fillOpacity={opacity}
-                    fontSize={scaledSize}
+                    fontSize={isSel ? scaledSize * 1.08 : scaledSize}
                     fontWeight={700}
                     letterSpacing={scaledSize * 0.14}
                     style={{
                       paintOrder: 'stroke',
                       stroke: '#090F16',
-                      strokeOpacity: layers.settlements ? 0.65 : 0.9,
-                      strokeWidth: (layers.settlements ? 3.0 : 4.2) / Math.sqrt(zoom),
+                      strokeOpacity: isSel ? 0.95 : layers.settlements ? 0.65 : 0.9,
+                      strokeWidth: (isSel ? 4.4 : layers.settlements ? 3.0 : 4.2) / Math.sqrt(zoom),
                       strokeLinejoin: 'round',
                     }}
                   >
@@ -1732,7 +1814,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               <g className="pointer-events-none">
                 {factionLabels.map((fl) => {
                   const scaledSize = fl.fontSize / Math.pow(zoom, 0.35);
-                  const opacity = layers.settlements ? 0.44 : 0.92;
+                  const isSel = selected?.kind === 'faction' && selected.id === fl.factionId;
+                  const hasFactionSel = selected?.kind === 'faction';
+                  const opacity = isSel
+                    ? 0.98
+                    : hasFactionSel
+                      ? 0.24
+                      : layers.settlements
+                        ? 0.44
+                        : 0.92;
                   return (
                     <text
                       key={fl.factionId}
@@ -1740,16 +1830,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                       y={fl.y}
                       textAnchor="middle"
                       dominantBaseline="central"
-                      fill={fl.color}
+                      fill={isSel ? '#FEF08A' : fl.color}
                       fillOpacity={opacity}
-                      fontSize={scaledSize}
+                      fontSize={isSel ? scaledSize * 1.08 : scaledSize}
                       fontWeight={700}
                       letterSpacing={scaledSize * 0.22}
                       style={{
                         paintOrder: 'stroke',
                         stroke: '#090F16',
-                        strokeOpacity: layers.settlements ? 0.42 : 0.85,
-                        strokeWidth: (layers.settlements ? 2.6 : 4.2) / Math.sqrt(zoom),
+                        strokeOpacity: isSel ? 0.95 : layers.settlements ? 0.42 : 0.85,
+                        strokeWidth:
+                          (isSel ? 4.4 : layers.settlements ? 2.6 : 4.2) / Math.sqrt(zoom),
                         strokeLinejoin: 'round',
                       }}
                     >
@@ -1782,6 +1873,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 connectStartId !== null &&
                 !isConnectSource &&
                 !isValidNeighborTarget;
+              const isDimmedByAreaSelection =
+                (selected?.kind === 'faction' && st.factionByEra[era] !== selected.id) ||
+                (selected?.kind === 'geoRegion' && getSettlementGeoRegionId(st) !== selected.id);
               const r =
                 (st.tier === 'imperial' || st.tier === 'capital'
                   ? 5.8
@@ -1795,7 +1889,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   transform={`translate(${x}, ${y})`}
                   onPointerDown={(e) => startNodeDrag(e, 'settlement', st.id)}
                   className="cursor-pointer"
-                  opacity={isDimmedInConnect ? 0.35 : 1}
+                  opacity={isDimmedInConnect ? 0.35 : isDimmedByAreaSelection ? 0.48 : 1}
                 >
                   {(isSelected || isConnectSource || isValidNeighborTarget) && (
                     <circle

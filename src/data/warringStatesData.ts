@@ -33,7 +33,7 @@ export const ERA_METADATA: Record<EraId, { label: string; year: string; summary:
   zhanguo_qixiong: {
     label: '战国七雄',
     year: '前 260 年',
-    summary: '秦并巴蜀汉中并拔楚郢都，楚东迁并吞吴越鲁，七雄争霸白热化，长平之战一触即发。',
+    summary: '秦并巴蜀汉中并拔楚郢都，楚东迁陈郢并据吴越故地，七雄争霸白热化，长平之战一触即发。',
   },
 };
 
@@ -302,9 +302,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 33.07,
     tier: 'fortress',
     voronoiWeight: 1.08,
-    factionByEra: { fenghuo_zhuhou: 'shu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
+    factionByEra: { fenghuo_zhuhou: 'shu', sanjia_fenjin: 'shu', zhanguo_qixiong: 'qin' },
     provinceRgb: [78, 146, 134],
-    note: '夹于秦岭与大巴山之间的盆地咽喉，秦楚蜀反复争夺之要地。',
+    note: '夹于秦岭与大巴山之间的盆地咽喉（南郑），春秋战国前期为秦蜀反复争夺之要地，前312年秦置汉中郡。',
   },
   {
     id: 'city_chengdu',
@@ -352,9 +352,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 34.39,
     tier: 'capital',
     voronoiWeight: 1.0,
-    factionByEra: { fenghuo_zhuhou: 'zheng', sanjia_fenjin: 'han', zhanguo_qixiong: 'han' },
+    factionByEra: { fenghuo_zhuhou: 'zheng', sanjia_fenjin: 'zheng', zhanguo_qixiong: 'han' },
     provinceRgb: [176, 122, 56],
-    note: '春秋郑国都城，三家分晋后韩灭郑并迁都于此，地处天下四战之冲。',
+    note: '春秋战国前期郑国都城，前375年韩灭郑并迁都于此，地处天下四战之冲。',
   },
   {
     id: 'city_shangdang',
@@ -400,9 +400,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 35.09,
     tier: 'town',
     voronoiWeight: 0.88,
-    factionByEra: { fenghuo_zhuhou: 'wey', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
+    factionByEra: { fenghuo_zhuhou: 'wey', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
     provinceRgb: [148, 122, 198],
-    note: '太行南麓河内重镇，北通太行陉、南临古黄河。',
+    note: '太行南麓河内重镇，北通太行陉、南临古黄河，前262年秦将白起攻拔野王直接引发长平之战。',
   },
   {
     id: 'city_suiyang',
@@ -538,9 +538,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 35.60,
     tier: 'capital',
     voronoiWeight: 1.0,
-    factionByEra: { fenghuo_zhuhou: 'lu', sanjia_fenjin: 'lu', zhanguo_qixiong: 'chu' },
+    factionByEra: { fenghuo_zhuhou: 'lu', sanjia_fenjin: 'lu', zhanguo_qixiong: 'lu' },
     provinceRgb: [96, 146, 108],
-    note: '鲁国都城，坐落泰山南麓、泗水之滨，战国后期为楚考烈王所灭。',
+    note: '鲁国都城，坐落泰山南麓、泗水之滨，前256年楚迁鲁君于莒、前249年终为楚所灭。',
   },
   {
     id: 'city_ju',
@@ -600,9 +600,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 32.58,
     tier: 'fortress',
     voronoiWeight: 1.24,
-    factionByEra: { fenghuo_zhuhou: 'wu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
+    factionByEra: { fenghuo_zhuhou: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
     provinceRgb: [54, 134, 150],
-    note: '淮南重镇，肥水、淮水交汇处，战国末期楚国最后都城。',
+    note: '淮南重镇，肥水、淮水交汇处，春秋战国楚国经略江淮之要冲，战国末期为楚最后都城。',
   },
   {
     id: 'city_wujun',

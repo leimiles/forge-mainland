@@ -1,5 +1,11 @@
 import {
+  FACTION_LIFESPAN_NOTES,
+  GEO_REGION_DETAILS,
+  getFactionEraProfile,
+} from '../data/factionEraProfiles';
+import {
   CHINA_BOUNDS,
+  ERA_ACTIVE_FACTIONS,
   ERA_METADATA,
   FACTIONS,
   GEO_REGIONS,
@@ -13,6 +19,7 @@ import {
   Chokepoint,
   DEMGrid,
   EraId,
+  FactionId,
   GeoRegionId,
   MarshZone,
   RouteEdge,
@@ -114,6 +121,10 @@ export interface GeoRegionAggregate {
   name: string;
   color: string;
   summary: string;
+  boundaries: string;
+  watershed: string;
+  key_passes: string[];
+  strategic_role: string;
   settlement_ids: string[];
   settlement_names: string[];
   settlement_count: number;
@@ -129,6 +140,37 @@ export interface GeoRegionAggregate {
   cross_region_route_ids: string[];
 }
 
+export interface EraFactionAggregate {
+  id: FactionId;
+  name: string;
+  short_name: string;
+  color: string;
+  stroke_color: string;
+  profile: {
+    ruler: string;
+    capital: string;
+    geo_base: string;
+    status: string;
+    summary: string;
+    key_events: string[];
+    sources: string;
+  } | null;
+  lifespan_note: string;
+  settlement_ids: string[];
+  settlement_names: string[];
+  settlement_count: number;
+  area_km2_approx: number;
+  area_share_pct: number;
+  terrain_composition: {
+    plain: number;
+    hill: number;
+    mountain: number;
+    water: number;
+  };
+  geo_region_ids: GeoRegionId[];
+  neighbor_faction_ids: FactionId[];
+}
+
 export function buildGeoRegionAggregates(
   settlements: Settlement[],
   routes: RouteEdge[],
@@ -142,6 +184,7 @@ export function buildGeoRegionAggregates(
 
   return regionIds.map((regionId) => {
     const info = GEO_REGIONS[regionId];
+    const detail = GEO_REGION_DETAILS[regionId];
     const members = settlements.filter((s) => settlementRegionMap.get(s.id) === regionId);
 
     let totalArea = 0;
@@ -184,6 +227,10 @@ export function buildGeoRegionAggregates(
       name: info.name,
       color: info.color,
       summary: info.summary,
+      boundaries: detail.boundaries,
+      watershed: detail.watershed,
+      key_passes: detail.keyPasses,
+      strategic_role: detail.strategicRole,
       settlement_ids: members.map((m) => m.id),
       settlement_names: members.map((m) => m.name),
       settlement_count: members.length,
@@ -197,6 +244,97 @@ export function buildGeoRegionAggregates(
       },
       internal_route_ids: internalRoutes,
       cross_region_route_ids: crossRoutes,
+    };
+  });
+}
+
+export function buildEraFactionAggregates(
+  settlements: Settlement[],
+  voronoi: VoronoiResult,
+  era: EraId
+): EraFactionAggregate[] {
+  const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
+  const totalMapArea = Object.values(voronoi.statsById).reduce(
+    (sum, st) => sum + st.areaKm2Approx,
+    0
+  );
+
+  // Include all historically extant factions for this era + any custom-assigned faction on the map
+  const orderedIds: FactionId[] = [...ERA_ACTIVE_FACTIONS[era]];
+  for (const s of settlements) {
+    const fid = s.factionByEra[era];
+    if (!orderedIds.includes(fid)) orderedIds.push(fid);
+  }
+
+  return orderedIds.map((fid) => {
+    const info = FACTIONS[fid];
+    const prof = getFactionEraProfile(era, fid);
+    const members = settlements.filter((s) => s.factionByEra[era] === fid);
+
+    let totalArea = 0;
+    let wPlain = 0;
+    let wHill = 0;
+    let wMountain = 0;
+    let wWater = 0;
+    const regionCounts = new Map<GeoRegionId, number>();
+    const neighborSet = new Set<FactionId>();
+
+    for (const s of members) {
+      const rid = getSettlementGeoRegionId(s);
+      regionCounts.set(rid, (regionCounts.get(rid) || 0) + 1);
+      const st = voronoi.statsById[s.id];
+      if (!st) continue;
+      const area = st.areaKm2Approx;
+      totalArea += area;
+      wPlain += st.terrainComposition.plain * area;
+      wHill += st.terrainComposition.hill * area;
+      wMountain += st.terrainComposition.mountain * area;
+      wWater += st.terrainComposition.water * area;
+
+      for (const adj of st.adjacencies) {
+        const nb = settlementsById[adj.neighborId];
+        if (!nb) continue;
+        const nbFid = nb.factionByEra[era];
+        if (nbFid !== fid) neighborSet.add(nbFid);
+      }
+    }
+
+    const denom = Math.max(1, totalArea);
+    const geoRegionIds = Array.from(regionCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([rid]) => rid);
+
+    return {
+      id: fid,
+      name: info.name,
+      short_name: info.shortName,
+      color: info.color,
+      stroke_color: info.strokeColor,
+      profile: prof
+        ? {
+            ruler: prof.ruler,
+            capital: prof.capital,
+            geo_base: prof.geoBase,
+            status: prof.status,
+            summary: prof.summary,
+            key_events: prof.keyEvents,
+            sources: prof.sources,
+          }
+        : null,
+      lifespan_note: FACTION_LIFESPAN_NOTES[fid],
+      settlement_ids: members.map((m) => m.id),
+      settlement_names: members.map((m) => m.name),
+      settlement_count: members.length,
+      area_km2_approx: Math.round(totalArea),
+      area_share_pct: totalMapArea > 0 ? Number(((totalArea / totalMapArea) * 100).toFixed(1)) : 0,
+      terrain_composition: {
+        plain: Number((wPlain / denom).toFixed(2)),
+        hill: Number((wHill / denom).toFixed(2)),
+        mountain: Number((wMountain / denom).toFixed(2)),
+        water: Number((wWater / denom).toFixed(2)),
+      },
+      geo_region_ids: geoRegionIds,
+      neighbor_faction_ids: Array.from(neighborSet),
     };
   });
 }
@@ -219,6 +357,7 @@ export function buildMasterGeoJSON(
   const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
   const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
   const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+  const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   const settlementFeatures = settlements.map((s) => {
     const elev = sampleElevationAt(dem, s.lon, s.lat);
@@ -393,9 +532,10 @@ export function buildMasterGeoJSON(
     type: 'FeatureCollection',
     metadata: {
       project: 'Spring_Autumn_Warring_States_SLG',
-      schema_version: '2.0',
+      schema_version: '2.1',
       era_id: era,
       era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
+      era_summary: ERA_METADATA[era].summary,
       crs: 'EPSG:4326',
       bounds: CHINA_BOUNDS,
       dem_resolution: {
@@ -406,6 +546,7 @@ export function buildMasterGeoJSON(
         source: dem.sourceLabel || 'SRTM + GMTED2010',
       },
       voronoi_config: config,
+      factions: eraFactions,
       geo_regions: geoRegions,
       counts: {
         settlements: settlementFeatures.length,
@@ -415,6 +556,7 @@ export function buildMasterGeoJSON(
         rivers: riverFeatures.length,
         marshes: marshFeatures.length,
         mountain_ridges: mountainFeatures.length,
+        active_factions: eraFactions.length,
         geo_regions: geoRegions.length,
       },
     },
@@ -513,10 +655,13 @@ export function buildEngineRuntimeJSON(
   const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
   const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
   const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+  const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   return {
     schema: 'slg_world_runtime_v2',
     era,
+    eraLabel: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
+    eraSummary: ERA_METADATA[era].summary,
     coordinateSystem: {
       width: 1000,
       height: 800,
@@ -526,11 +671,40 @@ export function buildEngineRuntimeJSON(
         height: dem.hdVisual?.height ?? dem.height,
       },
     },
+    factions: eraFactions.map((f) => ({
+      id: f.id,
+      name: f.name,
+      shortName: f.short_name,
+      color: f.color,
+      strokeColor: f.stroke_color,
+      profile: f.profile
+        ? {
+            ruler: f.profile.ruler,
+            capital: f.profile.capital,
+            geoBase: f.profile.geo_base,
+            status: f.profile.status,
+            summary: f.profile.summary,
+            keyEvents: f.profile.key_events,
+            sources: f.profile.sources,
+          }
+        : null,
+      lifespanNote: f.lifespan_note,
+      settlementIds: f.settlement_ids,
+      areaKm2: f.area_km2_approx,
+      areaSharePct: f.area_share_pct,
+      terrain: f.terrain_composition,
+      geoRegionIds: f.geo_region_ids,
+      neighborFactionIds: f.neighbor_faction_ids,
+    })),
     geoRegions: geoRegions.map((gr) => ({
       id: gr.id,
       name: gr.name,
       color: gr.color,
       summary: gr.summary,
+      boundaries: gr.boundaries,
+      watershed: gr.watershed,
+      keyPasses: gr.key_passes,
+      strategicRole: gr.strategic_role,
       settlementIds: gr.settlement_ids,
       areaKm2: gr.area_km2_approx,
       avgElevM: gr.avg_elevation_m,
@@ -631,11 +805,13 @@ export function buildGeoRegionRasterManifest(
   const hdW = dem.hdVisual?.width ?? dem.width;
   const hdH = dem.hdVisual?.height ?? dem.height;
   const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+  const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   return {
     schema: 'jiuzhou_geo_regions_and_rasters_v1',
     era_id: era,
     era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
+    era_summary: ERA_METADATA[era].summary,
     bounds: CHINA_BOUNDS,
     crs: 'EPSG:4326',
     voronoi_config: config,
@@ -680,6 +856,7 @@ export function buildGeoRegionRasterManifest(
         },
       },
     },
+    factions: eraFactions,
     geo_regions: geoRegions,
   };
 }
