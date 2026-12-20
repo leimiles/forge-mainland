@@ -232,6 +232,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const wheelActiveUntilRef = useRef(0);
   const hoverRafRef = useRef<number | null>(null);
   const pendingHoverClientRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragMoveRef = useRef<{
+    type: 'settlement' | 'chokepoint';
+    id: string;
+    lon: number;
+    lat: number;
+  } | null>(null);
   const isInteractingRef = useRef(false);
 
   const dragStateRef = useRef<{
@@ -950,31 +957,81 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     });
   }, [renderNow]);
 
-  // Initialize WebGPU / WebGL2 hardware renderer once on mount
+  // Initialize WebGPU / WebGL2 hardware renderer once on mount with automatic GPU context-loss recovery
   useEffect(() => {
     const canvas = gpuCanvasRef.current;
     if (!canvas) return;
     let cancelled = false;
+    let activeRenderer: GpuMapRenderer | null = null;
+    let recoveryTimer: number | null = null;
+    let recoveryAttempts = 0;
+    const MAX_RECOVERY_ATTEMPTS = 4;
 
-    const renderer = new GpuMapRenderer(canvas);
-    gpuRendererRef.current = renderer;
-
-    renderer.init().then(() => {
+    const mountRenderer = () => {
       if (cancelled) return;
-      const s = scenePropsRef.current;
-      renderer.uploadDEM(s.dem);
-      renderer.uploadVoronoiGrid(s.voronoi, s.settlements, s.era);
-      renderer.uploadPalette(s.settlements, s.era, s.selected);
-      scheduleFrame();
-    });
+      if (activeRenderer) {
+        activeRenderer.dispose(false);
+        activeRenderer = null;
+        gpuRendererRef.current = null;
+      }
+
+      const renderer = new GpuMapRenderer(canvas, {
+        onContextLost: () => {
+          if (cancelled || recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) return;
+          // WebGPU device.lost needs explicit re-init; WebGL2 waits for webglcontextrestored (or fallback retry)
+          if (renderer.backend === 'none') {
+            recoveryAttempts++;
+            if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
+            recoveryTimer = window.setTimeout(() => {
+              recoveryTimer = null;
+              mountRenderer();
+            }, 320);
+          }
+        },
+        onContextRestored: () => {
+          if (cancelled || recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) return;
+          recoveryAttempts++;
+          mountRenderer();
+        },
+      });
+      activeRenderer = renderer;
+      gpuRendererRef.current = renderer;
+
+      renderer.init().then((backend) => {
+        if (cancelled || activeRenderer !== renderer) return;
+        if (backend === 'none') return;
+        const s = scenePropsRef.current;
+        renderer.uploadDEM(s.dem);
+        renderer.uploadVoronoiGrid(s.voronoi, s.settlements, s.era);
+        renderer.uploadPalette(s.settlements, s.era, s.selected);
+        scheduleFrame();
+      });
+    };
+
+    mountRenderer();
 
     return () => {
       cancelled = true;
-      renderer.dispose();
+      if (recoveryTimer !== null) {
+        window.clearTimeout(recoveryTimer);
+        recoveryTimer = null;
+      }
+      if (activeRenderer) {
+        activeRenderer.dispose(true);
+        activeRenderer = null;
+      }
       gpuRendererRef.current = null;
       if (frameRafRef.current !== null) {
         window.cancelAnimationFrame(frameRafRef.current);
         frameRafRef.current = null;
+      }
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      if (vectorCanvasRef.current) {
+        vectorCanvasRef.current.width = 0;
+        vectorCanvasRef.current.height = 0;
       }
     };
   }, [scheduleFrame]);
@@ -1282,24 +1339,48 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       if (drag.type === 'settlement' && drag.id) {
         const clampedLon = Math.max(CHINA_BOUNDS.lonMin + 0.2, Math.min(CHINA_BOUNDS.lonMax - 0.2, lon));
         const clampedLat = Math.max(CHINA_BOUNDS.latMin + 0.2, Math.min(CHINA_BOUNDS.latMax - 0.2, lat));
-        onMoveSettlement(drag.id, Number(clampedLon.toFixed(3)), Number(clampedLat.toFixed(3)));
+        pendingDragMoveRef.current = {
+          type: 'settlement',
+          id: drag.id,
+          lon: Number(clampedLon.toFixed(3)),
+          lat: Number(clampedLat.toFixed(3)),
+        };
       } else if (drag.type === 'chokepoint' && drag.id) {
         const draggedCp = chokepoints.find((c) => c.id === drag.id);
         if (draggedCp?.kind === 'river_ford') {
           // 津渡不可自由拖拽，只能沿连通水路航道曲线平滑滑动
           const snapped = projectPointToWaterways(lon, lat, routes, routePaths);
           if (snapped) {
-            onMoveChokepoint(
-              drag.id,
-              Number(snapped.lon.toFixed(4)),
-              Number(snapped.lat.toFixed(4))
-            );
+            pendingDragMoveRef.current = {
+              type: 'chokepoint',
+              id: drag.id,
+              lon: Number(snapped.lon.toFixed(4)),
+              lat: Number(snapped.lat.toFixed(4)),
+            };
           }
         } else {
           const clampedLon = Math.max(CHINA_BOUNDS.lonMin + 0.2, Math.min(CHINA_BOUNDS.lonMax - 0.2, lon));
           const clampedLat = Math.max(CHINA_BOUNDS.latMin + 0.2, Math.min(CHINA_BOUNDS.latMax - 0.2, lat));
-          onMoveChokepoint(drag.id, Number(clampedLon.toFixed(3)), Number(clampedLat.toFixed(3)));
+          pendingDragMoveRef.current = {
+            type: 'chokepoint',
+            id: drag.id,
+            lon: Number(clampedLon.toFixed(3)),
+            lat: Number(clampedLat.toFixed(3)),
+          };
         }
+      }
+      if (pendingDragMoveRef.current && dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          const pending = pendingDragMoveRef.current;
+          pendingDragMoveRef.current = null;
+          if (!pending) return;
+          if (pending.type === 'settlement') {
+            onMoveSettlement(pending.id, pending.lon, pending.lat);
+          } else {
+            onMoveChokepoint(pending.id, pending.lon, pending.lat);
+          }
+        });
       }
       return;
     }
@@ -1417,6 +1498,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const pending = pendingDragMoveRef.current;
+    pendingDragMoveRef.current = null;
+    if (pending) {
+      if (pending.type === 'settlement') {
+        onMoveSettlement(pending.id, pending.lon, pending.lat);
+      } else {
+        onMoveChokepoint(pending.id, pending.lon, pending.lat);
+      }
+    }
     const drag = dragStateRef.current;
     isInteractingRef.current = false;
     if (containerRef.current && drag.type === 'pan') {
@@ -1534,6 +1628,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={() => {
+        if (dragRafRef.current !== null) {
+          window.cancelAnimationFrame(dragRafRef.current);
+          dragRafRef.current = null;
+        }
+        pendingDragMoveRef.current = null;
         isInteractingRef.current = false;
         dragStateRef.current.type = null;
       }}

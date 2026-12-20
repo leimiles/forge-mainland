@@ -441,7 +441,19 @@ interface CachedLabelSprite {
 }
 
 const labelSpriteCache = new Map<string, CachedLabelSprite>();
-const MAX_LABEL_SPRITES = 420;
+const MAX_LABEL_SPRITES = 260;
+
+function releaseSpriteCanvas(sprite: CachedLabelSprite) {
+  sprite.canvas.width = 0;
+  sprite.canvas.height = 0;
+}
+
+export function clearLabelSpriteCache() {
+  for (const sprite of labelSpriteCache.values()) {
+    releaseSpriteCanvas(sprite);
+  }
+  labelSpriteCache.clear();
+}
 
 function getOrCreateLabelSprite(
   text: string,
@@ -456,16 +468,24 @@ function getOrCreateLabelSprite(
 ): CachedLabelSprite {
   const key = `${text}|${fill}|${stroke}|${strokeRatio.toFixed(2)}|${weight}|${italic ? 1 : 0}|${mono ? 1 : 0}|${letterSpacingRatio.toFixed(2)}|${largeTier ? 1 : 0}`;
   const existing = labelSpriteCache.get(key);
-  if (existing) return existing;
+  if (existing) {
+    // Refresh LRU recency so active viewport labels stay hot
+    labelSpriteCache.delete(key);
+    labelSpriteCache.set(key, existing);
+    return existing;
+  }
 
-  if (labelSpriteCache.size >= MAX_LABEL_SPRITES) {
+  while (labelSpriteCache.size >= MAX_LABEL_SPRITES) {
     const firstKey = labelSpriteCache.keys().next().value;
-    if (firstKey !== undefined) labelSpriteCache.delete(firstKey);
+    if (firstKey === undefined) break;
+    const evicted = labelSpriteCache.get(firstKey);
+    if (evicted) releaseSpriteCanvas(evicted);
+    labelSpriteCache.delete(firstKey);
   }
 
   // Canonical high-res raster size (always >= target Retina pixel size -> razor-sharp at 70%..800% zoom!)
   const baseFontSize = largeTier ? 34 : 20;
-  const rasterScale = 2; // 68px / 40px crisp physical pixels
+  const rasterScale = (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1) > 1.25 ? 2 : 1.5;
   const font = `${italic ? 'italic ' : ''}${weight} ${baseFontSize}px ${mono ? MONO_STACK : SANS_STACK}`;
   const strokeWidth = baseFontSize * strokeRatio;
   const letterSpacing = baseFontSize * letterSpacingRatio;
@@ -1462,23 +1482,22 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       ctx.stroke();
       ctx.restore();
 
-      drawCachedLabel(
-        ctx,
-        `剖面线 ${profileLat.toFixed(1)}°N（西 → 东）`,
-        Math.max(12, mapLeft + 12),
-        sy - 11 * k,
-        9.8 * k,
-        '#F2B84B',
-        '#090F16',
-        0.28,
-        500,
-        1,
-        0,
-        false,
-        true,
-        0,
-        'left'
-      );
+      // Draw transient slider latitude label directly so dragging never pollutes labelSpriteCache
+      ctx.save();
+      const profFontSize = 9.8 * k;
+      ctx.font = `500 ${profFontSize.toFixed(1)}px ${MONO_STACK}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = profFontSize * 0.28;
+      ctx.strokeStyle = '#090F16';
+      ctx.fillStyle = '#F2B84B';
+      const profText = `剖面线 ${profileLat.toFixed(1)}°N（西 → 东）`;
+      const profX = Math.max(12, mapLeft + 12);
+      const profY = sy - 11 * k;
+      ctx.strokeText(profText, profX, profY);
+      ctx.fillText(profText, profX, profY);
+      ctx.restore();
     }
   }
 

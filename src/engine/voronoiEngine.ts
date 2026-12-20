@@ -49,8 +49,11 @@ class MinHeap {
     }
   }
 
-  pop(): { key: number; val: number } {
-    const key = this.keys[0];
+  clear() {
+    this.size = 0;
+  }
+
+  popVal(): number {
     const val = this.vals[0];
     this.size--;
     if (this.size > 0) {
@@ -74,6 +77,12 @@ class MinHeap {
         i = left;
       }
     }
+    return val;
+  }
+
+  pop(): { key: number; val: number } {
+    const key = this.keys[0];
+    const val = this.popVal();
     return { key, val };
   }
 }
@@ -503,6 +512,58 @@ function getRiverCenterDistField(dem: DEMGrid, usePaleoGeography: boolean): Floa
   return distField;
 }
 
+// Reusable generation-stamped scratch pool for A* routing (eliminates ~110MB/call TypedArray churn!)
+interface AStarScratch {
+  total: number;
+  gScore: Float64Array;
+  parent: Int32Array;
+  gStamp: Uint32Array;
+  closedStamp: Uint32Array;
+  stamp: number;
+  heap: MinHeap;
+}
+
+let sharedAStarScratch: AStarScratch | null = null;
+
+function acquireAStarScratch(total: number): AStarScratch {
+  if (!sharedAStarScratch || sharedAStarScratch.total !== total) {
+    sharedAStarScratch = {
+      total,
+      gScore: new Float64Array(total),
+      parent: new Int32Array(total),
+      gStamp: new Uint32Array(total),
+      closedStamp: new Uint32Array(total),
+      stamp: 0,
+      heap: new MinHeap(4096),
+    };
+  }
+  const s = sharedAStarScratch;
+  s.stamp++;
+  if (s.stamp >= 0xfffffffe) {
+    s.gStamp.fill(0);
+    s.closedStamp.fill(0);
+    s.stamp = 1;
+  }
+  s.heap.clear();
+  return s;
+}
+
+// Reusable corridor scratch for multi-chokepoint routes (avoids per-route Uint8Array allocation)
+let sharedCorridorBuf: Uint8Array | null = null;
+
+function acquireCorridorBuffer(total: number): Uint8Array {
+  if (!sharedCorridorBuf || sharedCorridorBuf.length !== total) {
+    sharedCorridorBuf = new Uint8Array(total);
+  } else {
+    sharedCorridorBuf.fill(0);
+  }
+  return sharedCorridorBuf;
+}
+
+// Bounded per-DEM cache for individual computed routes (dragging 1 city only recomputes its 2-6 incident routes)
+const routePathCacheByDem = new WeakMap<DEMGrid, Map<string, [number, number][]>>();
+const MAX_CACHED_ROUTE_PATHS = 420;
+
 // 8-directional terrain-aware A* least-cost path between two geo points on the real SRTM DEM
 interface SegmentAStarOptions {
   /** Softly penalized grid indices from prior segments so leaving a chokepoint never backtracks into itself */
@@ -541,11 +602,8 @@ function findTerrainSegmentPixels(
   const startIdx = sy * width + sx;
   const endIdx = ey * width + ex;
 
-  const gScore = new Float64Array(total);
-  gScore.fill(Infinity);
-  const parent = new Int32Array(total);
-  parent.fill(-1);
-  const closed = new Uint8Array(total);
+  const scratch = acquireAStarScratch(total);
+  const { gScore, parent, gStamp, closedStamp, stamp, heap } = scratch;
   const visitedCorridor = opts?.visitedCorridor;
 
   const cellCost = (idx: number): number => {
@@ -614,8 +672,9 @@ function findTerrainSegmentPixels(
     return Math.hypot(dx, dy) * hScale;
   };
 
-  const heap = new MinHeap(2048);
   gScore[startIdx] = 0;
+  gStamp[startIdx] = stamp;
+  parent[startIdx] = -1;
   heap.push(heuristic(sx, sy), startIdx);
 
   const nDx = [1, -1, 0, 0, 1, -1, 1, -1];
@@ -627,13 +686,13 @@ function findTerrainSegmentPixels(
   const maxExpansions = 18000;
 
   while (heap.size > 0 && expansions < maxExpansions) {
-    const { val: cur } = heap.pop();
-    if (closed[cur]) continue;
+    const cur = heap.popVal();
+    if (closedStamp[cur] === stamp) continue;
     if (cur === endIdx) {
       reached = true;
       break;
     }
-    closed[cur] = 1;
+    closedStamp[cur] = stamp;
     expansions++;
 
     const cx = cur % width;
@@ -646,12 +705,13 @@ function findTerrainSegmentPixels(
       const ny = cy + nDy[k];
       if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
       const ni = ny * width + nx;
-      if (closed[ni]) continue;
+      if (closedStamp[ni] === stamp) continue;
 
       const edgeCost = ((curCost + cellCost(ni)) * 0.5) * stepLen[k];
       const tentativeG = curG + edgeCost;
-      if (tentativeG < gScore[ni]) {
+      if (gStamp[ni] !== stamp || tentativeG < gScore[ni]) {
         gScore[ni] = tentativeG;
+        gStamp[ni] = stamp;
         parent[ni] = cur;
         heap.push(tentativeG + heuristic(nx, ny), ni);
       }
@@ -665,7 +725,7 @@ function findTerrainSegmentPixels(
   while (trace !== -1) {
     indices.push(trace);
     if (trace === startIdx) break;
-    trace = parent[trace];
+    trace = gStamp[trace] === stamp ? parent[trace] : -1;
   }
   indices.reverse();
   return indices;
@@ -877,7 +937,7 @@ export function computeRoutePath(
 
   const waypoints: [number, number][] = [[a.lon, a.lat], ...midPasses, [b.lon, b.lat]];
   const { width, height } = dem;
-  const visitedCorridor = waypoints.length > 2 ? new Uint8Array(width * height) : undefined;
+  const visitedCorridor = waypoints.length > 2 ? acquireCorridorBuffer(width * height) : undefined;
 
   const rawCoords: [number, number][] = [];
   for (let i = 0; i < waypoints.length - 1; i++) {
@@ -950,9 +1010,47 @@ export function computeAllRoutePaths(
 ): Record<string, [number, number][]> {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
+  let cache = routePathCacheByDem.get(dem);
+  if (!cache) {
+    cache = new Map<string, [number, number][]>();
+    routePathCacheByDem.set(dem, cache);
+  }
+  const cfgKey = `${config.usePaleoGeography ? 1 : 0}|${config.slopeWeight.toFixed(2)}|${config.mountainPenalty.toFixed(2)}|${config.riverPenalty.toFixed(2)}`;
   const result: Record<string, [number, number][]> = {};
   for (const r of routes) {
-    result[r.id] = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+    const a = settlementsById[r.from];
+    const b = settlementsById[r.to];
+    if (!a || !b) {
+      result[r.id] = [];
+      continue;
+    }
+    let passSig = '';
+    if (r.routeType !== 'river_way' && r.chokepointIds.length > 0) {
+      const parts: string[] = [];
+      for (const cid of r.chokepointIds) {
+        const cp = chokepointsById[cid];
+        if (cp && cp.kind !== 'river_ford') {
+          parts.push(`${cp.lon.toFixed(4)},${cp.lat.toFixed(4)}`);
+        }
+      }
+      parts.sort();
+      passSig = parts.join(';');
+    }
+    const cacheKey = `${r.routeType}|${a.lon.toFixed(4)},${a.lat.toFixed(4)}>${b.lon.toFixed(4)},${b.lat.toFixed(4)}|${passSig}|${cfgKey}`;
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      result[r.id] = cached;
+      continue;
+    }
+    const computed = computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+    if (cache.size >= MAX_CACHED_ROUTE_PATHS) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(cacheKey, computed);
+    result[r.id] = computed;
   }
   return result;
 }
@@ -1174,6 +1272,30 @@ export function computeRouteMetrics(
   };
 }
 
+interface VoronoiDijkstraScratch {
+  total: number;
+  heap: MinHeap;
+  dist64: Float64Array;
+  settled: Uint8Array;
+}
+
+let sharedVoronoiScratch: VoronoiDijkstraScratch | null = null;
+
+function acquireVoronoiDijkstraScratch(total: number): VoronoiDijkstraScratch {
+  if (!sharedVoronoiScratch || sharedVoronoiScratch.total !== total) {
+    sharedVoronoiScratch = {
+      total,
+      heap: new MinHeap(total * 2),
+      dist64: new Float64Array(total),
+      settled: new Uint8Array(total),
+    };
+  }
+  sharedVoronoiScratch.heap.clear();
+  sharedVoronoiScratch.dist64.fill(Infinity);
+  sharedVoronoiScratch.settled.fill(0);
+  return sharedVoronoiScratch;
+}
+
 export function computeVoronoiTerritories(
   dem: DEMGrid,
   settlements: Settlement[],
@@ -1238,11 +1360,9 @@ export function computeVoronoiTerritories(
       }
     } else {
       // Industry-standard Multi-Source Dijkstra Cost-Weighted Voronoi
-      // Uses Float64 distances + strict settled mask to guarantee O(N log N) and zero Float32 tie-loops
-      const heap = new MinHeap(total * 2);
-      const dist64 = new Float64Array(total);
-      dist64.fill(Infinity);
-      const settled = new Uint8Array(total);
+      // Uses reusable scratch TypedArrays + strict settled mask to avoid multi-MB GC spikes during drag/slider edits
+      const vScratch = acquireVoronoiDijkstraScratch(total);
+      const { heap, dist64, settled } = vScratch;
       const seedWeights = new Float32Array(settlements.length);
 
       for (let s = 0; s < settlements.length; s++) {

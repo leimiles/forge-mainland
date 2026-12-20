@@ -1302,11 +1302,15 @@ void main() {
 interface GPUAdapterLike {
   requestDevice: () => Promise<GPUDeviceLike>;
 }
+interface GPUBufferLike {
+  destroy?: () => void;
+}
 interface GPUTextureLike {
   createView: () => unknown;
   destroy: () => void;
 }
 interface GPUDeviceLike {
+  lost?: Promise<{ reason?: string; message?: string }>;
   queue: {
     writeBuffer: (buf: unknown, offset: number, data: BufferSource) => void;
     writeTexture: (
@@ -1318,7 +1322,7 @@ interface GPUDeviceLike {
     submit: (cmds: unknown[]) => void;
   };
   createShaderModule: (desc: { code: string }) => unknown;
-  createBuffer: (desc: { size: number; usage: number }) => unknown;
+  createBuffer: (desc: { size: number; usage: number }) => GPUBufferLike;
   createTexture: (desc: {
     size: { width: number; height: number };
     format: string;
@@ -1347,11 +1351,18 @@ interface GPUDeviceLike {
 }
 interface GPUCanvasContextLike {
   configure: (cfg: { device: GPUDeviceLike; format: string; alphaMode?: string }) => void;
+  unconfigure?: () => void;
   getCurrentTexture: () => { createView: () => unknown };
+}
+
+export interface GpuRendererCallbacks {
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
 }
 
 export class GpuMapRenderer {
   private canvas: HTMLCanvasElement;
+  private callbacks: GpuRendererCallbacks;
   public backend: 'webgpu' | 'webgl2' | 'none' = 'none';
 
   // WebGPU state
@@ -1359,8 +1370,8 @@ export class GpuMapRenderer {
   private gpuCtx: GPUCanvasContextLike | null = null;
   private gpuBakePipeline: { getBindGroupLayout: (i: number) => unknown } | null = null;
   private gpuMainPipeline: { getBindGroupLayout: (i: number) => unknown } | null = null;
-  private gpuBakeUniformBuf: unknown = null;
-  private gpuUniformBuffer: unknown = null;
+  private gpuBakeUniformBuf: GPUBufferLike | null = null;
+  private gpuUniformBuffer: GPUBufferLike | null = null;
   private gpuSampler: unknown = null;
   private gpuBindGroup: unknown = null;
   private gpuTexBakedDem: GPUTextureLike | null = null;
@@ -1370,6 +1381,9 @@ export class GpuMapRenderer {
 
   // WebGL2 state
   private gl: WebGL2RenderingContext | null = null;
+  private glContextLost = false;
+  private boundOnGlLost: ((e: Event) => void) | null = null;
+  private boundOnGlRestored: (() => void) | null = null;
   private glBakeProg: WebGLProgram | null = null;
   private glMainProg: WebGLProgram | null = null;
   private glVao: WebGLVertexArrayObject | null = null;
@@ -1394,8 +1408,9 @@ export class GpuMapRenderer {
   private uniformScratch = new Float32Array(20);
   private destroyed = false;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, callbacks: GpuRendererCallbacks = {}) {
     this.canvas = canvas;
+    this.callbacks = callbacks;
   }
 
   public async init(): Promise<'webgpu' | 'webgl2' | 'none'> {
@@ -1410,67 +1425,84 @@ export class GpuMapRenderer {
     ).gpu;
 
     if (navGpu) {
+      let acquiredDevice: GPUDeviceLike | null = null;
       try {
         const adapter = await navGpu.requestAdapter();
         if (adapter && !this.destroyed) {
-          const device = await adapter.requestDevice();
-          if (!this.destroyed) {
-            const format = navGpu.getPreferredCanvasFormat();
-            const bakeMod = device.createShaderModule({ code: WGSL_BAKE_SHADER });
-            const mainMod = device.createShaderModule({ code: WGSL_MAIN_SHADER });
+          acquiredDevice = await adapter.requestDevice();
+          if (this.destroyed) {
+            acquiredDevice.destroy?.();
+            return 'none';
+          }
+          const device = acquiredDevice;
+          const format = navGpu.getPreferredCanvasFormat();
+          const bakeMod = device.createShaderModule({ code: WGSL_BAKE_SHADER });
+          const mainMod = device.createShaderModule({ code: WGSL_MAIN_SHADER });
 
-            // Async pipeline creation rejects if WGSL has any validation error -> safe fallback to WebGL2!
-            const [bakePipeline, mainPipeline] = await Promise.all([
-              device.createRenderPipelineAsync({
-                layout: 'auto',
-                vertex: { module: bakeMod, entryPoint: 'vsBake' },
-                fragment: {
-                  module: bakeMod,
-                  entryPoint: 'fsBake',
-                  targets: [{ format: 'rgba8unorm' }],
-                },
-                primitive: { topology: 'triangle-list' },
-              }),
-              device.createRenderPipelineAsync({
-                layout: 'auto',
-                vertex: { module: mainMod, entryPoint: 'vsMain' },
-                fragment: { module: mainMod, entryPoint: 'fsMain', targets: [{ format }] },
-                primitive: { topology: 'triangle-list' },
-              }),
-            ]);
+          // Async pipeline creation rejects if WGSL has any validation error -> safe fallback to WebGL2!
+          const [bakePipeline, mainPipeline] = await Promise.all([
+            device.createRenderPipelineAsync({
+              layout: 'auto',
+              vertex: { module: bakeMod, entryPoint: 'vsBake' },
+              fragment: {
+                module: bakeMod,
+                entryPoint: 'fsBake',
+                targets: [{ format: 'rgba8unorm' }],
+              },
+              primitive: { topology: 'triangle-list' },
+            }),
+            device.createRenderPipelineAsync({
+              layout: 'auto',
+              vertex: { module: mainMod, entryPoint: 'vsMain' },
+              fragment: { module: mainMod, entryPoint: 'fsMain', targets: [{ format }] },
+              primitive: { topology: 'triangle-list' },
+            }),
+          ]);
 
-            if (!this.destroyed) {
-              const ctx = this.canvas.getContext('webgpu') as unknown as GPUCanvasContextLike | null;
-              if (ctx) {
-                ctx.configure({ device, format, alphaMode: 'opaque' });
-                const bakeUniformBuf = device.createBuffer({
-                  size: 16,
-                  usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-                });
-                const uniformBuffer = device.createBuffer({
-                  size: 80,
-                  usage: 0x40 | 0x08,
-                });
-                const sampler = device.createSampler({
-                  magFilter: 'linear',
-                  minFilter: 'linear',
-                  addressModeU: 'clamp-to-edge',
-                  addressModeV: 'clamp-to-edge',
-                });
-                this.gpuDevice = device;
-                this.gpuCtx = ctx;
-                this.gpuBakePipeline = bakePipeline;
-                this.gpuMainPipeline = mainPipeline;
-                this.gpuBakeUniformBuf = bakeUniformBuf;
-                this.gpuUniformBuffer = uniformBuffer;
-                this.gpuSampler = sampler;
-                this.backend = 'webgpu';
-                return 'webgpu';
-              }
-            }
+          if (this.destroyed) {
+            device.destroy?.();
+            return 'none';
+          }
+
+          const ctx = this.canvas.getContext('webgpu') as unknown as GPUCanvasContextLike | null;
+          if (ctx) {
+            ctx.configure({ device, format, alphaMode: 'opaque' });
+            const bakeUniformBuf = device.createBuffer({
+              size: 16,
+              usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+            });
+            const uniformBuffer = device.createBuffer({
+              size: 80,
+              usage: 0x40 | 0x08,
+            });
+            const sampler = device.createSampler({
+              magFilter: 'linear',
+              minFilter: 'linear',
+              addressModeU: 'clamp-to-edge',
+              addressModeV: 'clamp-to-edge',
+            });
+            this.gpuDevice = device;
+            this.gpuCtx = ctx;
+            this.gpuBakePipeline = bakePipeline;
+            this.gpuMainPipeline = mainPipeline;
+            this.gpuBakeUniformBuf = bakeUniformBuf;
+            this.gpuUniformBuffer = uniformBuffer;
+            this.gpuSampler = sampler;
+            this.backend = 'webgpu';
+
+            device.lost?.then((info) => {
+              if (this.destroyed || info?.reason === 'destroyed') return;
+              this.backend = 'none';
+              this.callbacks.onContextLost?.();
+            });
+
+            return 'webgpu';
+          } else {
+            device.destroy?.();
           }
         }
       } catch {
+        acquiredDevice?.destroy?.();
         // Fall through cleanly to WebGL2 (canvas context untouched!)
       }
     }
@@ -1550,6 +1582,20 @@ export class GpuMapRenderer {
     for (const name of uNames) {
       this.glLocs[name] = gl.getUniformLocation(mainProg, name);
     }
+
+    this.glContextLost = false;
+    this.boundOnGlLost = (e: Event) => {
+      e.preventDefault();
+      this.glContextLost = true;
+      this.callbacks.onContextLost?.();
+    };
+    this.boundOnGlRestored = () => {
+      if (this.destroyed) return;
+      this.glContextLost = false;
+      this.callbacks.onContextRestored?.();
+    };
+    this.canvas.addEventListener('webglcontextlost', this.boundOnGlLost, false);
+    this.canvas.addEventListener('webglcontextrestored', this.boundOnGlRestored, false);
 
     this.backend = 'webgl2';
     return 'webgl2';
@@ -1849,8 +1895,12 @@ export class GpuMapRenderer {
       return;
     }
 
-    if (this.backend === 'webgl2' && this.gl && this.glMainProg) {
+    if (this.backend === 'webgl2' && this.gl && this.glMainProg && !this.glContextLost) {
       const gl = this.gl;
+      if (gl.isContextLost()) {
+        this.glContextLost = true;
+        return;
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, pw, ph);
       gl.useProgram(this.glMainProg);
@@ -1898,23 +1948,71 @@ export class GpuMapRenderer {
     }
   }
 
-  public dispose() {
+  public dispose(releaseCanvasContext = true) {
     this.destroyed = true;
+    if (this.boundOnGlLost) {
+      this.canvas.removeEventListener('webglcontextlost', this.boundOnGlLost, false);
+      this.boundOnGlLost = null;
+    }
+    if (this.boundOnGlRestored) {
+      this.canvas.removeEventListener('webglcontextrestored', this.boundOnGlRestored, false);
+      this.boundOnGlRestored = null;
+    }
+
     this.gpuTexBakedDem?.destroy();
     this.gpuTexAux?.destroy();
     this.gpuTexOwner?.destroy();
     this.gpuTexPalette?.destroy();
+    this.gpuBakeUniformBuf?.destroy?.();
+    this.gpuUniformBuffer?.destroy?.();
+    this.gpuCtx?.unconfigure?.();
     this.gpuDevice?.destroy?.();
+
+    this.gpuTexBakedDem = null;
+    this.gpuTexAux = null;
+    this.gpuTexOwner = null;
+    this.gpuTexPalette = null;
+    this.gpuBakeUniformBuf = null;
+    this.gpuUniformBuffer = null;
+    this.gpuBindGroup = null;
+    this.gpuSampler = null;
+    this.gpuBakePipeline = null;
+    this.gpuMainPipeline = null;
+    this.gpuCtx = null;
+    this.gpuDevice = null;
+
     if (this.gl) {
-      if (this.glTexBakedDem) this.gl.deleteTexture(this.glTexBakedDem);
-      if (this.glTexAux) this.gl.deleteTexture(this.glTexAux);
-      if (this.glTexOwner) this.gl.deleteTexture(this.glTexOwner);
-      if (this.glTexPalette) this.gl.deleteTexture(this.glTexPalette);
-      if (this.glBakeFbo) this.gl.deleteFramebuffer(this.glBakeFbo);
-      if (this.glBakeProg) this.gl.deleteProgram(this.glBakeProg);
-      if (this.glMainProg) this.gl.deleteProgram(this.glMainProg);
-      if (this.glVao) this.gl.deleteVertexArray(this.glVao);
+      const gl = this.gl;
+      if (!gl.isContextLost()) {
+        if (this.glTexBakedDem) gl.deleteTexture(this.glTexBakedDem);
+        if (this.glTexAux) gl.deleteTexture(this.glTexAux);
+        if (this.glTexOwner) gl.deleteTexture(this.glTexOwner);
+        if (this.glTexPalette) gl.deleteTexture(this.glTexPalette);
+        if (this.glBakeFbo) gl.deleteFramebuffer(this.glBakeFbo);
+        if (this.glBakeProg) gl.deleteProgram(this.glBakeProg);
+        if (this.glMainProg) gl.deleteProgram(this.glMainProg);
+        if (this.glVao) gl.deleteVertexArray(this.glVao);
+        if (releaseCanvasContext) {
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+      }
+      this.glTexBakedDem = null;
+      this.glTexAux = null;
+      this.glTexOwner = null;
+      this.glTexPalette = null;
+      this.glBakeFbo = null;
+      this.glBakeProg = null;
+      this.glMainProg = null;
+      this.glVao = null;
+      this.gl = null;
     }
+
+    if (releaseCanvasContext) {
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+    }
+    this.lod0Slots = null;
+    this.lod1Slots = null;
     this.backend = 'none';
   }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, Compass, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Compass, Trash2, Upload, X } from 'lucide-react';
 import {
   FACTION_LIFESPAN_NOTES,
   GEO_REGION_DETAILS,
@@ -65,6 +65,7 @@ interface InspectorPanelProps {
   onDeleteRoute: (id: string) => void;
   onAddCompanionRoute: (fromId: string, toId: string, routeType: RouteType) => void;
   onJumpCamera: (lon: number, lat: number, zoom: number) => void;
+  onExportGeoRegionGeoJSON: (regionId: GeoRegionId) => void;
 }
 
 const BORDER_LABELS: Record<BorderType, string> = {
@@ -130,6 +131,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteRoute,
   onAddCompanionRoute,
   onJumpCamera,
+  onExportGeoRegionGeoJSON,
 }) => {
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
 
@@ -732,6 +734,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
 
         <p className="text-xs text-[#CBD5E1] leading-relaxed">{region.summary}</p>
+
+        <button
+          type="button"
+          onClick={() => onExportGeoRegionGeoJSON(region.id)}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          <span>导出该区域 GeoJson</span>
+        </button>
 
         {/* Physical Geography Profile */}
         <div className="border-t border-[#202B3A] pt-4 flex flex-col gap-2.5 text-xs">

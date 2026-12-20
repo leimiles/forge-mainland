@@ -483,8 +483,12 @@ export async function loadRealChinaSRTM(): Promise<RawElevationRaster> {
         return;
       }
       ctx.drawImage(img, 0, 0);
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      const elevation = new Float32Array(canvas.width * canvas.height);
+      const w = canvas.width;
+      const h = canvas.height;
+      const pixels = ctx.getImageData(0, 0, w, h).data;
+      canvas.width = 0;
+      canvas.height = 0;
+      const elevation = new Float32Array(w * h);
       for (let i = 0; i < elevation.length; i++) {
         const p = i * 4;
         const r = pixels[p];
@@ -493,8 +497,8 @@ export async function loadRealChinaSRTM(): Promise<RawElevationRaster> {
         elevation[i] = r * 256 + g + b / 256 - 32768;
       }
       resolve({
-        width: canvas.width,
-        height: canvas.height,
+        width: w,
+        height: h,
         elevation,
         sourceLabel: 'NASA SRTM + GMTED2010 真实卫星海拔 (720×564)',
       });
@@ -528,6 +532,8 @@ export async function decodeUploadedDEMImage(
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
         const pixels = ctx.getImageData(0, 0, targetW, targetH).data;
+        canvas.width = 0;
+        canvas.height = 0;
 
         // Detect whether image is grayscale (R≈G≈B) or Terrarium RGB
         let colorDiffAcc = 0;

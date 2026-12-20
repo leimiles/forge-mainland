@@ -15,6 +15,7 @@ import { CameraTarget, MapCanvas } from './components/MapCanvas';
 import { SchemaView } from './components/SchemaView';
 import {
   ERA_METADATA,
+  GEO_REGIONS,
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
@@ -26,7 +27,11 @@ import {
   loadRealChinaSRTM,
   RawElevationRaster,
 } from './engine/demGenerator';
-import { buildMasterGeoJSON, triggerFileDownload } from './engine/exporters';
+import {
+  buildGeoRegionGeoJSON,
+  buildMasterGeoJSON,
+  triggerFileDownload,
+} from './engine/exporters';
 import {
   getChokepointCameraFocusZoom,
   getTierCameraFocusZoom,
@@ -39,6 +44,7 @@ import {
   ChokepointTier,
   EraId,
   FactionId,
+  GeoRegionId,
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
@@ -266,19 +272,38 @@ export default function App() {
     };
   }, []);
 
-  // Persist user calibration edits automatically to localStorage
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Persist user calibration edits automatically to localStorage (debounced to avoid 60Hz JSON serialization during drags)
   useEffect(() => {
-    try {
-      const payload: SavedDraft = { settlements, chokepoints, routes, era, config };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota issues
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: SavedDraft = { settlements, chokepoints, routes, era, config };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignore storage quota issues
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [settlements, chokepoints, routes, era, config]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 2400);
   };
 
   // Build China DEM from real SRTM satellite raster (or custom uploaded DEM PNG)
@@ -291,11 +316,14 @@ export default function App() {
   );
 
   const deferredConfig = useDeferredValue(config);
+  const deferredSettlements = useDeferredValue(settlements);
+  const effectiveSettlements =
+    deferredSettlements.length === settlements.length ? deferredSettlements : settlements;
 
   // Real-time Cost-Weighted / Euclidean Voronoi computation
   const voronoi = useMemo(
-    () => computeVoronoiTerritories(dem, settlements, routes, deferredConfig),
-    [dem, settlements, routes, deferredConfig]
+    () => computeVoronoiTerritories(dem, effectiveSettlements, routes, deferredConfig),
+    [dem, effectiveSettlements, routes, deferredConfig]
   );
 
   // Only land passes (关隘) can pull land-route geometry; sliding a 津渡 NEVER triggers A* recomputation!
@@ -308,11 +336,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [landPassKey]
   );
+  const deferredLandPasses = useDeferredValue(landPassesForRouting);
 
   // Real terrain-following least-cost geographic paths for every strategic route (A* on SRTM DEM)
   const routePaths = useMemo(
-    () => computeAllRoutePaths(routes, settlements, landPassesForRouting, dem, deferredConfig),
-    [routes, settlements, landPassesForRouting, dem, deferredConfig]
+    () => computeAllRoutePaths(routes, effectiveSettlements, deferredLandPasses, dem, deferredConfig),
+    [routes, effectiveSettlements, deferredLandPasses, dem, deferredConfig]
   );
 
   // Handlers
@@ -578,13 +607,36 @@ export default function App() {
   };
 
   const handleExportMasterGeoJSON = () => {
-    const gj = buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config);
+    const gj = buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config, routePaths);
     triggerFileDownload(
       `warring_states_${era}_master.geojson`,
       JSON.stringify(gj, null, 2),
       'application/geo+json'
     );
     showToast('已导出标准 GeoJSON 主数据文件');
+  };
+
+  const handleExportGeoRegionGeoJSON = (regionId: GeoRegionId) => {
+    const gj = buildGeoRegionGeoJSON(
+      regionId,
+      settlements,
+      chokepoints,
+      routes,
+      dem,
+      voronoi,
+      era,
+      config,
+      routePaths
+    );
+    const regionName = GEO_REGIONS[regionId].name;
+    triggerFileDownload(
+      `jiuzhou_${regionId}_${era}.geojson`,
+      JSON.stringify(gj, null, 2),
+      'application/geo+json'
+    );
+    showToast(
+      `已导出「${regionName}」区域 GeoJSON（${gj.metadata.counts.settlements} 城 · ${gj.metadata.counts.chokepoints} 关津 · ${gj.metadata.counts.routes} 通道）`
+    );
   };
 
   const handleImportGeoJSON = (raw: string): { ok: boolean; message: string } => {
@@ -797,9 +849,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      {activeTab === 'map' && (
-        <div className="flex-1 flex overflow-hidden">
+      {/* Main Content Area: keep Map workspace mounted across tab switches to preserve GPU context & avoid VRAM churn */}
+      <div className={activeTab === 'map' ? 'flex-1 flex overflow-hidden' : 'hidden'}>
           {/* Left GIS Calibration Sidebar */}
           <aside className="w-[272px] shrink-0 h-full bg-[#111822] border-r border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
             {/* Editing Tool Mode */}
@@ -1116,15 +1167,16 @@ export default function App() {
             onDeleteRoute={handleDeleteRoute}
             onAddCompanionRoute={handleAddCompanionRoute}
             onJumpCamera={jumpCamera}
+            onExportGeoRegionGeoJSON={handleExportGeoRegionGeoJSON}
           />
-        </div>
-      )}
+      </div>
 
       {activeTab === 'schema' && (
         <SchemaView
           settlements={settlements}
           chokepoints={chokepoints}
           routes={routes}
+          routePaths={routePaths}
           dem={dem}
           voronoi={voronoi}
           era={era}

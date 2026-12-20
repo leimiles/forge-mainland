@@ -14,6 +14,7 @@ import {
   getSettlementDisplayName,
   getSettlementGeoRegionId,
   HISTORICAL_HYDRAULICS,
+  inferGeoRegionFromLonLat,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
   RIVERS,
@@ -624,6 +625,350 @@ export function buildMasterGeoJSON(
   };
 }
 
+interface LonLatBox {
+  lonMin: number;
+  lonMax: number;
+  latMin: number;
+  latMax: number;
+}
+
+function pointInBox(lon: number, lat: number, box: LonLatBox): boolean {
+  return lon >= box.lonMin && lon <= box.lonMax && lat >= box.latMin && lat <= box.latMax;
+}
+
+function coordsIntersectBox(coords: [number, number][], box: LonLatBox): boolean {
+  if (coords.length === 0) return false;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (let i = 0; i < coords.length; i++) {
+    const [lon, lat] = coords[i];
+    if (pointInBox(lon, lat, box)) return true;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  }
+  // Quick bounding-box overlap check for long segments passing directly across the region
+  if (maxLon < box.lonMin || minLon > box.lonMax || maxLat < box.latMin || minLat > box.latMax) {
+    return false;
+  }
+  // Sample midpoints of segments spanning the region box
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [x0, y0] = coords[i];
+    const [x1, y1] = coords[i + 1];
+    const segMinX = Math.min(x0, x1);
+    const segMaxX = Math.max(x0, x1);
+    const segMinY = Math.min(y0, y1);
+    const segMaxY = Math.max(y0, y1);
+    if (segMaxX < box.lonMin || segMinX > box.lonMax || segMaxY < box.latMin || segMinY > box.latMax) {
+      continue;
+    }
+    const steps = Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.25));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      if (pointInBox(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, box)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 1b. Self-contained Single Geographic Macro-Region GeoJSON FeatureCollection
+ * Spatial scope is strictly anchored to the fixed physical macro-region (invariant across eras),
+ * while settlement/chokepoint active attributes reflect the current era alongside full 3-era history.
+ */
+export function buildGeoRegionGeoJSON(
+  regionId: GeoRegionId,
+  settlements: Settlement[],
+  chokepoints: Chokepoint[],
+  routes: RouteEdge[],
+  dem: DEMGrid,
+  voronoi: VoronoiResult,
+  era: EraId,
+  config: VoronoiConfig,
+  precomputedRoutePaths?: Record<string, [number, number][]>
+) {
+  const master = buildMasterGeoJSON(
+    settlements,
+    chokepoints,
+    routes,
+    dem,
+    voronoi,
+    era,
+    config,
+    precomputedRoutePaths
+  );
+
+  const regionSettlementIds = new Set(
+    settlements.filter((s) => getSettlementGeoRegionId(s) === regionId).map((s) => s.id)
+  );
+  const regionFactionIds = new Set(
+    settlements
+      .filter((s) => regionSettlementIds.has(s.id))
+      .map((s) => s.factionByEra[era])
+  );
+
+  // Compute exact geographic bounding box from regional settlements + Voronoi territory polygons
+  let lonMin = Infinity;
+  let lonMax = -Infinity;
+  let latMin = Infinity;
+  let latMax = -Infinity;
+  const expandBox = (lon: number, lat: number) => {
+    if (lon < lonMin) lonMin = lon;
+    if (lon > lonMax) lonMax = lon;
+    if (lat < latMin) latMin = lat;
+    if (lat > latMax) latMax = lat;
+  };
+
+  for (const s of settlements) {
+    if (!regionSettlementIds.has(s.id)) continue;
+    expandBox(s.lon, s.lat);
+    const poly = voronoi.statsById[s.id]?.polygonCoords;
+    if (poly) {
+      for (const [lo, la] of poly) expandBox(lo, la);
+    }
+  }
+
+  const pad = 0.35;
+  const regionBounds: LonLatBox =
+    Number.isFinite(lonMin) && Number.isFinite(latMin)
+      ? {
+          lonMin: Number(Math.max(CHINA_BOUNDS.lonMin, lonMin - pad).toFixed(4)),
+          lonMax: Number(Math.min(CHINA_BOUNDS.lonMax, lonMax + pad).toFixed(4)),
+          latMin: Number(Math.max(CHINA_BOUNDS.latMin, latMin - pad).toFixed(4)),
+          latMax: Number(Math.min(CHINA_BOUNDS.latMax, latMax + pad).toFixed(4)),
+        }
+      : { ...CHINA_BOUNDS };
+
+  // Collect regional settlements & territories
+  const settlementFeatures = master.features.filter(
+    (f) => f.properties.feature_type === 'settlement' && regionSettlementIds.has(String(f.id))
+  );
+  const territoryFeatures = master.features.filter(
+    (f) =>
+      f.properties.feature_type === 'territory' &&
+      'settlement_id' in f.properties &&
+      regionSettlementIds.has(String(f.properties.settlement_id))
+  );
+
+  // Collect regional internal routes + cross-region gateway routes (tagged with region_relation)
+  const includedRouteIds = new Set<string>();
+  const routeReferencedChokepointIds = new Set<string>();
+  let internalRouteCount = 0;
+  let crossRegionRouteCount = 0;
+
+  const routeFeatures = master.features
+    .filter((f) => {
+      if (f.properties.feature_type !== 'route') return false;
+      const p = f.properties as { from: string; to: string };
+      return regionSettlementIds.has(p.from) || regionSettlementIds.has(p.to);
+    })
+    .map((f) => {
+      const p = f.properties as {
+        from: string;
+        to: string;
+        via_chokepoints?: string[];
+      };
+      const fromIn = regionSettlementIds.has(p.from);
+      const toIn = regionSettlementIds.has(p.to);
+      const relation = fromIn && toIn ? 'internal' : 'cross_region';
+      if (relation === 'internal') internalRouteCount++;
+      else crossRegionRouteCount++;
+      includedRouteIds.add(String(f.id));
+      if (Array.isArray(p.via_chokepoints)) {
+        for (const cid of p.via_chokepoints) routeReferencedChokepointIds.add(cid);
+      }
+      return {
+        ...f,
+        properties: {
+          ...f.properties,
+          region_relation: relation,
+          external_endpoint_id: relation === 'cross_region' ? (fromIn ? p.to : p.from) : null,
+        },
+      };
+    });
+
+  // Collect chokepoints belonging to this region (by Voronoi cell / inferred region) OR locking any regional/gateway route
+  const isChokepointInRegion = (lon: number, lat: number): boolean => {
+    const gx = Math.max(
+      0,
+      Math.min(
+        voronoi.width - 1,
+        Math.round(
+          ((lon - dem.bounds.lonMin) / (dem.bounds.lonMax - dem.bounds.lonMin)) * (voronoi.width - 1)
+        )
+      )
+    );
+    const gy = Math.max(
+      0,
+      Math.min(
+        voronoi.height - 1,
+        Math.round(
+          ((dem.bounds.latMax - lat) / (dem.bounds.latMax - dem.bounds.latMin)) * (voronoi.height - 1)
+        )
+      )
+    );
+    const ownerIdx = voronoi.ownerIndex[gy * voronoi.width + gx];
+    if (ownerIdx >= 0 && settlements[ownerIdx]) {
+      return regionSettlementIds.has(settlements[ownerIdx].id);
+    }
+    return inferGeoRegionFromLonLat(lon, lat) === regionId;
+  };
+
+  const chokepointFeatures = master.features.filter((f) => {
+    if (f.properties.feature_type !== 'chokepoint') return false;
+    const id = String(f.id);
+    const p = f.properties as {
+      controls_route_id?: string | null;
+      locked_waterways?: string[];
+    };
+    if (routeReferencedChokepointIds.has(id)) return true;
+    if (p.controls_route_id && includedRouteIds.has(p.controls_route_id)) return true;
+    if (Array.isArray(p.locked_waterways) && p.locked_waterways.some((rid) => includedRouteIds.has(rid))) {
+      return true;
+    }
+    const coords = (f.geometry as { coordinates: number[] }).coordinates;
+    return isChokepointInRegion(coords[0], coords[1]);
+  });
+
+  // Build an exact regional pixel mask from Voronoi territories (dilated by 2 cells so border rivers/ridges stay included)
+  const vW = voronoi.width;
+  const vH = voronoi.height;
+  const baseMask = new Uint8Array(vW * vH);
+  for (let i = 0; i < voronoi.ownerIndex.length; i++) {
+    const o = voronoi.ownerIndex[i];
+    if (o >= 0 && settlements[o] && regionSettlementIds.has(settlements[o].id)) {
+      baseMask[i] = 1;
+    }
+  }
+  const dilatedMask = new Uint8Array(vW * vH);
+  const dilateR = 2;
+  for (let y = 0; y < vH; y++) {
+    for (let x = 0; x < vW; x++) {
+      if (!baseMask[y * vW + x]) continue;
+      const y0 = Math.max(0, y - dilateR);
+      const y1 = Math.min(vH - 1, y + dilateR);
+      const x0 = Math.max(0, x - dilateR);
+      const x1 = Math.min(vW - 1, x + dilateR);
+      for (let ny = y0; ny <= y1; ny++) {
+        const row = ny * vW;
+        for (let nx = x0; nx <= x1; nx++) {
+          dilatedMask[row + nx] = 1;
+        }
+      }
+    }
+  }
+
+  const lonLatInRegionMask = (lon: number, lat: number): boolean => {
+    if (!pointInBox(lon, lat, regionBounds)) return false;
+    const gx = Math.max(
+      0,
+      Math.min(
+        vW - 1,
+        Math.round(((lon - dem.bounds.lonMin) / (dem.bounds.lonMax - dem.bounds.lonMin)) * (vW - 1))
+      )
+    );
+    const gy = Math.max(
+      0,
+      Math.min(
+        vH - 1,
+        Math.round(((dem.bounds.latMax - lat) / (dem.bounds.latMax - dem.bounds.latMin)) * (vH - 1))
+      )
+    );
+    return dilatedMask[gy * vW + gx] === 1;
+  };
+
+  const polylineHitsRegionMask = (coords: [number, number][]): boolean => {
+    if (!coordsIntersectBox(coords, regionBounds)) return false;
+    for (let i = 0; i < coords.length; i++) {
+      if (lonLatInRegionMask(coords[i][0], coords[i][1])) return true;
+    }
+    for (let i = 0; i < coords.length - 1; i++) {
+      const [x0, y0] = coords[i];
+      const [x1, y1] = coords[i + 1];
+      const steps = Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.15));
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        if (lonLatInRegionMask(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) return true;
+      }
+    }
+    return false;
+  };
+
+  // Natural geography layers strictly intersecting this region's territory (zero unrelated corner leakage)
+  const riverFeatures = master.features.filter((f) => {
+    if (f.properties.feature_type !== 'river') return false;
+    const coords = (f.geometry as { coordinates: [number, number][] }).coordinates;
+    return polylineHitsRegionMask(coords);
+  });
+
+  const marshFeatures = master.features.filter((f) => {
+    if (f.properties.feature_type !== 'marsh') return false;
+    const rings = (f.geometry as { coordinates: [number, number][][] }).coordinates;
+    const center = (f.properties as { center?: [number, number] }).center;
+    if (center && lonLatInRegionMask(center[0], center[1])) return true;
+    return rings.length > 0 && polylineHitsRegionMask(rings[0]);
+  });
+
+  const mountainFeatures = master.features.filter((f) => {
+    if (f.properties.feature_type !== 'mountain_ridge') return false;
+    const coords = (f.geometry as { coordinates: [number, number][] }).coordinates;
+    return polylineHitsRegionMask(coords);
+  });
+
+  const hydraulicFeatures = master.features.filter((f) => {
+    if (f.properties.feature_type !== 'hydraulic_project') return false;
+    const coords = (f.geometry as { coordinates: number[] }).coordinates;
+    return lonLatInRegionMask(coords[0], coords[1]);
+  });
+
+  const regionAggregate = master.metadata.geo_regions.find((gr) => gr.id === regionId) ?? null;
+  const activeRegionFactions = master.metadata.factions.filter((fac) =>
+    regionFactionIds.has(fac.id)
+  );
+
+  return {
+    type: 'FeatureCollection' as const,
+    metadata: {
+      ...master.metadata,
+      scope: 'geo_region' as const,
+      geo_region_id: regionId,
+      geo_region_name: GEO_REGIONS[regionId].name,
+      bounds: regionBounds,
+      national_bounds: CHINA_BOUNDS,
+      geo_region: regionAggregate,
+      geo_regions: regionAggregate ? [regionAggregate] : [],
+      factions: activeRegionFactions,
+      counts: {
+        settlements: settlementFeatures.length,
+        chokepoints: chokepointFeatures.length,
+        routes: routeFeatures.length,
+        internal_routes: internalRouteCount,
+        cross_region_routes: crossRegionRouteCount,
+        territories: territoryFeatures.length,
+        rivers: riverFeatures.length,
+        marshes: marshFeatures.length,
+        mountain_ridges: mountainFeatures.length,
+        hydraulic_projects: hydraulicFeatures.length,
+        active_factions: activeRegionFactions.length,
+        geo_regions: 1,
+      },
+    },
+    features: [
+      ...settlementFeatures,
+      ...chokepointFeatures,
+      ...routeFeatures,
+      ...territoryFeatures,
+      ...riverFeatures,
+      ...marshFeatures,
+      ...mountainFeatures,
+      ...hydraulicFeatures,
+    ],
+  };
+}
+
 /**
  * 2. Paradox Clausewitz-style Export (definition.csv + adjacencies.csv)
  * Synced with geo_region column, formal route names, name_source, and dual-channel water/land typing.
@@ -993,7 +1338,10 @@ export function renderProvinceIdBitmapDataUrl(
     }
   }
   ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 /**
@@ -1048,7 +1396,10 @@ export function renderCostHeatmapDataUrl(dem: DEMGrid, config: VoronoiConfig): s
   }
 
   ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 /**
@@ -1093,7 +1444,10 @@ export function renderCostFieldGrayscaleDataUrl(dem: DEMGrid, config: VoronoiCon
   }
 
   ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 /**
@@ -1129,7 +1483,10 @@ export function renderDemHeightmapDataUrl(dem: DEMGrid): string {
   }
 
   ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
 }
 
 export function triggerFileDownload(filename: string, content: string, mime = 'application/json') {

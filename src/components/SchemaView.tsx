@@ -1,7 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, Upload } from 'lucide-react';
+import { GEO_REGIONS } from '../data/warringStatesData';
 import {
   buildEngineRuntimeJSON,
+  buildGeoRegionGeoJSON,
   buildGeoRegionRasterManifest,
   buildMasterGeoJSON,
   buildParadoxFormat,
@@ -12,11 +14,11 @@ import {
   triggerDataUrlDownload,
   triggerFileDownload,
 } from '../engine/exporters';
-import { computeAllRoutePaths } from '../engine/voronoiEngine';
 import {
   Chokepoint,
   DEMGrid,
   EraId,
+  GeoRegionId,
   RouteEdge,
   Settlement,
   VoronoiConfig,
@@ -27,6 +29,7 @@ interface SchemaViewProps {
   settlements: Settlement[];
   chokepoints: Chokepoint[];
   routes: RouteEdge[];
+  routePaths: Record<string, [number, number][]>;
   dem: DEMGrid;
   voronoi: VoronoiResult;
   era: EraId;
@@ -45,10 +48,13 @@ type GeoFilterKey =
   | 'marsh'
   | 'mountain_ridge';
 
+const PREVIEW_CHAR_LIMIT = 140_000;
+
 export const SchemaView: React.FC<SchemaViewProps> = ({
   settlements,
   chokepoints,
   routes,
+  routePaths,
   dem,
   voronoi,
   era,
@@ -56,38 +62,62 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   onImportGeoJSON,
 }) => {
   const [activeFormat, setActiveFormat] = useState<FormatKey>('geojson');
+  const [geoScope, setGeoScope] = useState<'all' | GeoRegionId>('all');
   const [geoFilter, setGeoFilter] = useState<GeoFilterKey>('all');
+  const [showFullPreview, setShowFullPreview] = useState(false);
   const [copied, setCopied] = useState(false);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setShowFullPreview(false);
+  }, [activeFormat, geoScope, geoFilter]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   const hdWidth = dem.hdVisual?.width ?? dem.width;
   const hdHeight = dem.hdVisual?.height ?? dem.height;
 
-  const allRoutePaths = useMemo(
-    () => computeAllRoutePaths(routes, settlements, chokepoints, dem, config),
-    [routes, settlements, chokepoints, dem, config]
-  );
+  // Lazily build ONLY the currently selected schema format (eliminates 4x simultaneous serialization spikes)
+  const masterGeoJSON = useMemo(() => {
+    if (activeFormat !== 'geojson') return null;
+    if (geoScope !== 'all') {
+      return buildGeoRegionGeoJSON(
+        geoScope,
+        settlements,
+        chokepoints,
+        routes,
+        dem,
+        voronoi,
+        era,
+        config,
+        routePaths
+      );
+    }
+    return buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config, routePaths);
+  }, [activeFormat, geoScope, settlements, chokepoints, routes, dem, voronoi, era, config, routePaths]);
 
-  const masterGeoJSON = useMemo(
-    () => buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths),
-    [settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths]
-  );
+  const paradoxData = useMemo(() => {
+    if (activeFormat !== 'paradox') return null;
+    return buildParadoxFormat(settlements, chokepoints, routes, voronoi, era, dem, config, routePaths);
+  }, [activeFormat, settlements, chokepoints, routes, voronoi, era, dem, config, routePaths]);
 
-  const paradoxData = useMemo(
-    () => buildParadoxFormat(settlements, chokepoints, routes, voronoi, era, dem, config, allRoutePaths),
-    [settlements, chokepoints, routes, voronoi, era, dem, config, allRoutePaths]
-  );
+  const engineRuntime = useMemo(() => {
+    if (activeFormat !== 'engine') return null;
+    return buildEngineRuntimeJSON(settlements, chokepoints, routes, dem, voronoi, era, config, routePaths);
+  }, [activeFormat, settlements, chokepoints, routes, dem, voronoi, era, config, routePaths]);
 
-  const engineRuntime = useMemo(
-    () => buildEngineRuntimeJSON(settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths),
-    [settlements, chokepoints, routes, dem, voronoi, era, config, allRoutePaths]
-  );
-
-  const rasterManifest = useMemo(
-    () => buildGeoRegionRasterManifest(settlements, routes, dem, voronoi, era, config),
-    [settlements, routes, dem, voronoi, era, config]
-  );
+  const rasterManifest = useMemo(() => {
+    if (activeFormat !== 'raster_regions') return null;
+    return buildGeoRegionRasterManifest(settlements, routes, dem, voronoi, era, config);
+  }, [activeFormat, settlements, routes, dem, voronoi, era, config]);
 
   const provincePngUrl = useMemo(() => {
     if (activeFormat !== 'paradox') return '';
@@ -106,7 +136,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   }, [activeFormat, dem, config]);
 
   const displayedText = useMemo(() => {
-    if (activeFormat === 'geojson') {
+    if (activeFormat === 'geojson' && masterGeoJSON) {
       if (geoFilter === 'all') {
         return JSON.stringify(masterGeoJSON, null, 2);
       }
@@ -121,37 +151,58 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
         2
       );
     }
-    if (activeFormat === 'paradox') {
+    if (activeFormat === 'paradox' && paradoxData) {
       return `# 1. definition.csv (行省/城池 RGB 映射表，含所属地理区块)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (水陆双通道与关隘正式命名邻接表)\n${paradoxData.adjacenciesCsv}`;
     }
-    if (activeFormat === 'engine') {
+    if (activeFormat === 'engine' && engineRuntime) {
       return JSON.stringify(engineRuntime, null, 2);
     }
-    return JSON.stringify(rasterManifest, null, 2);
+    if (rasterManifest) {
+      return JSON.stringify(rasterManifest, null, 2);
+    }
+    return '';
   }, [activeFormat, geoFilter, masterGeoJSON, paradoxData, engineRuntime, rasterManifest]);
+
+  const displayedSizeKb = useMemo(
+    () => (new TextEncoder().encode(displayedText).length / 1024).toFixed(1),
+    [displayedText]
+  );
+
+  const isPreviewTruncated = !showFullPreview && displayedText.length > PREVIEW_CHAR_LIMIT;
+  const previewText = isPreviewTruncated
+    ? displayedText.slice(0, PREVIEW_CHAR_LIMIT)
+    : displayedText;
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(displayedText);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1800);
   };
 
   const handleDownloadCurrent = () => {
-    if (activeFormat === 'geojson') {
+    if (activeFormat === 'geojson' && masterGeoJSON) {
+      const filename =
+        geoScope === 'all'
+          ? `warring_states_${era}_master.geojson`
+          : `jiuzhou_${geoScope}_${era}.geojson`;
       triggerFileDownload(
-        `warring_states_${era}_master.geojson`,
+        filename,
         JSON.stringify(masterGeoJSON, null, 2),
         'application/geo+json'
       );
-    } else if (activeFormat === 'paradox') {
+    } else if (activeFormat === 'paradox' && paradoxData) {
       triggerFileDownload('definition.csv', paradoxData.definitionCsv, 'text/csv;charset=utf-8');
       triggerFileDownload('adjacencies.csv', paradoxData.adjacenciesCsv, 'text/csv;charset=utf-8');
-    } else if (activeFormat === 'engine') {
+    } else if (activeFormat === 'engine' && engineRuntime) {
       triggerFileDownload(
         `slg_runtime_topology_${era}.json`,
         JSON.stringify(engineRuntime, null, 2)
       );
-    } else {
+    } else if (rasterManifest) {
       triggerFileDownload(
         `geo_regions_raster_manifest_${era}.json`,
         JSON.stringify(rasterManifest, null, 2)
@@ -166,7 +217,11 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     reader.onload = () => {
       const res = onImportGeoJSON(String(reader.result || ''));
       setImportFeedback(res.message);
-      setTimeout(() => setImportFeedback(null), 4500);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = window.setTimeout(() => {
+        feedbackTimerRef.current = null;
+        setImportFeedback(null);
+      }, 4500);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -282,28 +337,43 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
               {formatCards.find((f) => f.key === activeFormat)?.title}
             </span>
             {activeFormat === 'geojson' && (
-              <div className="flex items-center gap-1 p-0.5 bg-[#090F16] border border-[#202B3A] rounded-md shrink-0">
-                {geoFilters.map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setGeoFilter(k)}
-                    className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      geoFilter === k
-                        ? 'bg-[#1D2A3A] text-[#F5D38E] font-medium'
-                        : 'text-[#8B9BB0] hover:text-[#E6EDF3]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <>
+                <select
+                  aria-label="GeoJSON 导出范围"
+                  value={geoScope}
+                  onChange={(e) => setGeoScope(e.target.value as 'all' | GeoRegionId)}
+                  className="px-2 py-1 text-[11px] bg-[#090F16] border border-[#243040] rounded-md text-[#E6EDF3] shrink-0 cursor-pointer focus:outline-none focus:border-[#D99B26]"
+                >
+                  <option value="all">范围：全国九州（12 大区）</option>
+                  {(Object.keys(GEO_REGIONS) as GeoRegionId[]).map((rid) => (
+                    <option key={rid} value={rid}>
+                      大区：{GEO_REGIONS[rid].name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1 p-0.5 bg-[#090F16] border border-[#202B3A] rounded-md shrink-0">
+                  {geoFilters.map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setGeoFilter(k)}
+                      className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        geoFilter === k
+                          ? 'bg-[#1D2A3A] text-[#F5D38E] font-medium'
+                          : 'text-[#8B9BB0] hover:text-[#E6EDF3]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[11px] font-mono text-[#64748B] tabular-nums mr-1 whitespace-nowrap">
-              {(new Blob([displayedText]).size / 1024).toFixed(1)} KB
+              {displayedSizeKb} KB
             </span>
             <button
               type="button"
@@ -329,7 +399,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
         </div>
 
         {/* GeoJSON Feature Count Summary Bar */}
-        {activeFormat === 'geojson' && (
+        {activeFormat === 'geojson' && masterGeoJSON && (
           <div className="px-5 py-2 bg-[#0C121A] border-b border-[#1D2735] flex items-center gap-2 text-[11px] text-[#8B9BB0] font-mono tabular-nums overflow-x-auto shrink-0">
             <span>城池 {masterGeoJSON.metadata.counts.settlements}</span>
             <span aria-hidden="true">·</span>
@@ -439,8 +509,22 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
         {/* Code Viewer */}
         <div className="flex-1 overflow-auto p-5 bg-[#090F16]">
           <pre className="text-xs leading-relaxed font-mono text-[#CBD5E1] whitespace-pre select-text">
-            {displayedText}
+            {previewText}
           </pre>
+          {isPreviewTruncated && (
+            <div className="mt-4 p-3 rounded-md bg-[#111822] border border-[#243040] flex items-center justify-between gap-4 text-xs text-[#94A3B8]">
+              <span>
+                为防止浏览器大文本渲染卡顿与内存飙升，预览已节选前 {(PREVIEW_CHAR_LIMIT / 1000).toFixed(0)}k 字符（复制与导出文件始终包含 100% 完整数据）。
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFullPreview(true)}
+                className="px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                展开全部文本
+              </button>
+            </div>
+          )}
         </div>
       </main>
     </div>
