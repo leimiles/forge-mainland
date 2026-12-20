@@ -9,6 +9,8 @@ import {
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
 } from '../data/warringStatesData';
+import { lonLatToGrid } from './demGenerator';
+import { haversineKm } from './voronoiEngine';
 import {
   Chokepoint,
   ChokepointKind,
@@ -239,7 +241,18 @@ export interface VectorSceneState {
   connectStartId: string | null;
   hoveredRouteId: string | null;
   hoveredWaterFeature?: { kind: 'river' | 'marsh'; id: string } | null;
-  placementPreview?: { wx: number; wy: number; kind: ChokepointKind } | null;
+  placementPreview?: {
+    wx: number;
+    wy: number;
+    kind: ChokepointKind;
+    blockedReason?: string;
+    widthM?: number;
+    riverName?: string;
+  } | null;
+  fordHighlightRuns?: {
+    suitable: [number, number][][];
+    unsuitable: [number, number][][];
+  } | null;
   routeProfileProbe?: RouteProfileProbe | null;
   showProfile: boolean;
   profileLat: number;
@@ -933,7 +946,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       const isSelectedRoute = selected?.kind === 'route' && selected.id === route.id;
       const isHovered = hoveredRouteId === route.id;
       const isConnected =
-        selected?.kind === 'settlement' &&
+        (selected?.kind === 'settlement' || selected?.kind === 'chokepoint') &&
         (route.from === selected.id || route.to === selected.id);
       if (!isSelectedRoute && !isHovered && !isConnected) continue;
 
@@ -1226,7 +1239,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       const isSelected = selected?.kind === 'route' && selected.id === route.id;
       const isHovered = hoveredRouteId === route.id;
       const isIncident =
-        selected?.kind === 'settlement' &&
+        (selected?.kind === 'settlement' || selected?.kind === 'chokepoint') &&
         (route.from === selected.id || route.to === selected.id);
       if ((route.scaleLevel ?? 1) === 2 && detailFade <= 0.15 && !isSelected && !isHovered && !isIncident) {
         continue;
@@ -1295,17 +1308,86 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
   }
 
+  // Precompute valid unified-node connect targets when in connect_route mode
+  const validConnectTargetIds = new Set<string>();
+  if (toolMode === 'connect_route' && connectStartId !== null) {
+    const startSt = settlements.find((s) => s.id === connectStartId);
+    const startCp = startSt ? undefined : chokepoints.find((c) => c.id === connectStartId);
+    const startNode = startSt ?? startCp;
+    if (startNode) {
+      const getOwnerSettlementId = (lon: number, lat: number): string | null => {
+        const [gx, gy] = lonLatToGrid(lon, lat, voronoi.width, voronoi.height, dem.bounds);
+        const ix = Math.max(0, Math.min(voronoi.width - 1, Math.round(gx)));
+        const iy = Math.max(0, Math.min(voronoi.height - 1, Math.round(gy)));
+        const ownerIdx = voronoi.ownerIndex[iy * voronoi.width + ix];
+        return ownerIdx >= 0 && settlements[ownerIdx] ? settlements[ownerIdx].id : null;
+      };
+      const startOwnerId = startSt ? startSt.id : getOwnerSettlementId(startNode.lon, startNode.lat);
+      const startAdjIds = new Set(
+        startOwnerId ? (voronoi.statsById[startOwnerId]?.adjacencies.map((a) => a.neighborId) ?? []) : []
+      );
+      const existingNeighbors = new Set<string>();
+      for (const r of routes) {
+        if (r.from === connectStartId) existingNeighbors.add(r.to);
+        else if (r.to === connectStartId) existingNeighbors.add(r.from);
+      }
+
+      for (const st of settlements) {
+        if (st.id === connectStartId) continue;
+        if (existingNeighbors.has(st.id)) {
+          validConnectTargetIds.add(st.id);
+          continue;
+        }
+        if (startSt) {
+          if (startAdjIds.has(st.id)) validConnectTargetIds.add(st.id);
+        } else {
+          if (
+            st.id === startOwnerId ||
+            startAdjIds.has(st.id) ||
+            haversineKm(startNode.lon, startNode.lat, st.lon, st.lat) <= 220
+          ) {
+            validConnectTargetIds.add(st.id);
+          }
+        }
+      }
+
+      for (const cp of chokepoints) {
+        if (cp.id === connectStartId) continue;
+        if (existingNeighbors.has(cp.id)) {
+          validConnectTargetIds.add(cp.id);
+          continue;
+        }
+        const cpOwnerId = getOwnerSettlementId(cp.lon, cp.lat);
+        if (
+          (cpOwnerId && (cpOwnerId === startOwnerId || startAdjIds.has(cpOwnerId))) ||
+          haversineKm(startNode.lon, startNode.lat, cp.lon, cp.lat) <= 220
+        ) {
+          validConnectTargetIds.add(cp.id);
+        }
+      }
+    }
+  }
+
   // 9. Chokepoints (Independent toggles for 关隘 passes vs 津渡 fords, with 3-tier LOD & political faction frame)
   if (layers.passes || layers.fords) {
     const isPoliticalMode = renderMode === 'political';
     for (const cp of chokepoints) {
       if (cp.kind === 'river_ford' ? !layers.fords : !layers.passes) continue;
       const isSelected = selected?.kind === 'chokepoint' && selected.id === cp.id;
+      const isConnectSource = toolMode === 'connect_route' && connectStartId === cp.id;
+      const isValidConnectTarget = toolMode === 'connect_route' && validConnectTargetIds.has(cp.id);
+      const isDimmedInConnect =
+        toolMode === 'connect_route' &&
+        connectStartId !== null &&
+        !isConnectSource &&
+        !isValidConnectTarget;
       const cpFactionId = getChokepointFaction(cp, era);
       const isFactionMatch = selected?.kind === 'faction' && selected.id === cpFactionId;
       const isDimmedByFaction = selected?.kind === 'faction' && selected.id !== cpFactionId;
       const tier: ChokepointTier = cp.tier ?? 'medium';
-      const lodAlpha = isSelected || isFactionMatch ? 1 : getChokepointTierLodAlpha(tier, zoom);
+      const isForcedVisible =
+        isSelected || isFactionMatch || isConnectSource || isValidConnectTarget || toolMode === 'connect_route';
+      const lodAlpha = isForcedVisible ? 1 : getChokepointTierLodAlpha(tier, zoom);
       if (lodAlpha <= 0.01) continue;
 
       const [wx, wy] = lonLatToWorld(cp.lon, cp.lat);
@@ -1314,11 +1396,24 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       if (sx < -40 || sx > viewportW + 40 || sy < -40 || sy > viewportH + 40) continue;
 
       const baseSz = tier === 'large' ? 5.0 : tier === 'medium' ? 4.2 : 3.4;
-      const sz = (isSelected ? baseSz + 1.4 : isFactionMatch ? baseSz + 0.7 : baseSz) * k;
+      const sz = (isSelected || isConnectSource ? baseSz + 1.4 : isFactionMatch || isValidConnectTarget ? baseSz + 0.7 : baseSz) * k;
       const typeColor = cp.kind === 'river_ford' ? '#38BDF8' : '#E07A5F';
-      const effectiveAlpha = isDimmedByFaction ? lodAlpha * 0.34 : lodAlpha;
+      const effectiveAlpha = isDimmedInConnect
+        ? lodAlpha * 0.32
+        : isDimmedByFaction
+          ? lodAlpha * 0.34
+          : lodAlpha;
 
       ctx.globalAlpha = effectiveAlpha;
+      if (isConnectSource || isValidConnectTarget) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sz + 5.0 * k, 0, Math.PI * 2);
+        ctx.strokeStyle = isConnectSource ? '#38BDF8' : '#34D399';
+        ctx.lineWidth = 1.65 * k;
+        ctx.setLineDash([3.2, 2.2]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       if (isPoliticalMode) {
         const outerSz = sz + 1.45 * k;
         const faction = cpFactionId !== 'neutral' ? FACTIONS[cpFactionId] : null;
@@ -1366,7 +1461,10 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       }
       ctx.globalAlpha = 1;
 
-      const labelAlpha = isSelected || isFactionMatch ? 1 : getChokepointLabelLodAlpha(tier, zoom);
+      const labelAlpha =
+        isSelected || isFactionMatch || isConnectSource || isValidConnectTarget
+          ? 1
+          : getChokepointLabelLodAlpha(tier, zoom);
       if (labelAlpha > 0.04) {
         const fontSize = (tier === 'large' ? 9.6 : tier === 'medium' ? 9.0 : 8.5) * k;
         const labelOffset = isPoliticalMode ? sz + 8.8 * k : sz + 7.5 * k;
@@ -1376,36 +1474,82 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
           sx,
           sy + labelOffset,
           fontSize,
-          isSelected || isFactionMatch ? '#FDE68A' : '#E2C6A0',
+          isSelected || isFactionMatch || isConnectSource || isValidConnectTarget ? '#FDE68A' : '#E2C6A0',
           '#090F16',
           0.3,
           tier === 'large' ? 600 : 500,
-          isDimmedByFaction ? labelAlpha * 0.42 : labelAlpha
+          isDimmedInConnect ? labelAlpha * 0.35 : isDimmedByFaction ? labelAlpha * 0.42 : labelAlpha
         );
       }
     }
   }
 
+  // 9a. Highlight Suitable & Unsuitable Wide River Reaches for Ford Placement (when add_chokepoint tool is active)
+  if (state.toolMode === 'add_chokepoint' && state.fordHighlightRuns) {
+    const { suitable, unsuitable } = state.fordHighlightRuns;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Unsuitable wide reaches (steep rapids / steep gorge / marsh bog): muted coral-red dashed corridor
+    if (unsuitable.length > 0) {
+      ctx.beginPath();
+      for (const run of unsuitable) {
+        if (run.length < 2) continue;
+        ctx.moveTo(panX + run[0][0] * scale, panY + run[0][1] * scale);
+        for (let i = 1; i < run.length; i++) {
+          ctx.lineTo(panX + run[i][0] * scale, panY + run[i][1] * scale);
+        }
+      }
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.72)';
+      ctx.lineWidth = 3.2 * k;
+      ctx.setLineDash([4.5 * k, 4.0 * k]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Suitable wide reaches (flat & accessible banks): luminous teal-emerald corridor + crisp center glow
+    if (suitable.length > 0) {
+      ctx.beginPath();
+      for (const run of suitable) {
+        if (run.length < 2) continue;
+        ctx.moveTo(panX + run[0][0] * scale, panY + run[0][1] * scale);
+        for (let i = 1; i < run.length; i++) {
+          ctx.lineTo(panX + run[i][0] * scale, panY + run[i][1] * scale);
+        }
+      }
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.28)';
+      ctx.lineWidth = 7.4 * k;
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.92)';
+      ctx.lineWidth = 2.6 * k;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // 9b. Live Chokepoint / Ford Placement Snap Preview
   if (state.placementPreview && state.toolMode === 'add_chokepoint') {
-    const { wx, wy, kind } = state.placementPreview;
+    const { wx, wy, kind, blockedReason, widthM, riverName } = state.placementPreview;
     const sx = panX + wx * scale;
     const sy = panY + wy * scale;
     const isFord = kind === 'river_ford';
-    const previewColor = isFord ? '#38BDF8' : '#E07A5F';
+    const isBlocked = Boolean(blockedReason);
+    const previewColor = isBlocked ? '#F87171' : isFord ? '#2DD4BF' : '#E07A5F';
     const sz = 5.4 * k;
 
     ctx.save();
-    if (isFord) {
+    if (isFord || isBlocked) {
       ctx.beginPath();
       ctx.arc(sx, sy, sz + 5.5 * k, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-      ctx.lineWidth = 1.4 * k;
+      ctx.strokeStyle = isBlocked ? 'rgba(248, 113, 113, 0.85)' : 'rgba(45, 212, 191, 0.82)';
+      ctx.lineWidth = 1.45 * k;
       ctx.setLineDash([3 * k, 2.5 * k]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    ctx.globalAlpha = 0.92;
+    ctx.globalAlpha = 0.94;
     ctx.beginPath();
     ctx.moveTo(sx, sy - sz);
     ctx.lineTo(sx + sz, sy);
@@ -1419,13 +1563,22 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     ctx.stroke();
     ctx.restore();
 
+    const shortRiver = riverName ? riverName.replace(/（.*）/, '') : '';
+    const previewLabel = isBlocked
+      ? `不宜建渡 · ${blockedReason}${widthM ? ` (${widthM}m)` : ''}`
+      : isFord
+        ? `宜建津渡 · ${shortRiver ? `${shortRiver} ` : ''}${widthM ? `宽约${widthM}m` : '水道'}`
+        : widthM
+          ? `窄河约${widthM}m可直跨 · 陆地关隘`
+          : '陆地 · 关隘';
+
     drawCachedLabel(
       ctx,
-      isFord ? '吸附水道 · 津渡' : '陆地 · 关隘',
+      previewLabel,
       sx,
       sy - sz - 10 * k,
       9.4 * k,
-      isFord ? '#BAE6FD' : '#FED7AA',
+      isBlocked ? '#FECACA' : isFord ? '#99F6E4' : '#FED7AA',
       '#090F16',
       0.34,
       600,
@@ -1498,17 +1651,9 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
   if (layers.settlements) {
     const drawSettlement = (st: Settlement) => {
       const isSelected = selected?.kind === 'settlement' && selected.id === st.id;
-      const isConnectSource = connectStartId === st.id;
+      const isConnectSource = toolMode === 'connect_route' && connectStartId === st.id;
       const isValidNeighborTarget =
-        toolMode === 'connect_route' &&
-        connectStartId !== null &&
-        connectStartId !== st.id &&
-        (voronoi.statsById[connectStartId]?.adjacencies.some((a) => a.neighborId === st.id) ||
-          routes.some(
-            (r) =>
-              (r.from === connectStartId && r.to === st.id) ||
-              (r.from === st.id && r.to === connectStartId)
-          ));
+        toolMode === 'connect_route' && validConnectTargetIds.has(st.id);
       const isForcedVisible = isSelected || isConnectSource || isValidNeighborTarget;
       const lodAlpha = isForcedVisible ? 1 : getSettlementTierLodAlpha(st.tier, zoom);
       if (lodAlpha <= 0.01) return;
@@ -1837,7 +1982,13 @@ export function hitTestVectorSceneCandidates(
     let bestD2 = 14 * 14;
     for (const st of settlements) {
       const isSelected = selected?.kind === 'settlement' && selected.id === st.id;
-      if (!isSelected && getSettlementTierLodAlpha(st.tier, zoom) <= 0.12) continue;
+      if (
+        !isSelected &&
+        state.toolMode !== 'connect_route' &&
+        getSettlementTierLodAlpha(st.tier, zoom) <= 0.12
+      ) {
+        continue;
+      }
       const [wx, wy] = lonLatToWorld(st.lon, st.lat);
       const sx = panX + wx * scale;
       const sy = panY + wy * scale;
@@ -1858,7 +2009,13 @@ export function hitTestVectorSceneCandidates(
     for (const cp of chokepoints) {
       if (cp.kind === 'river_ford' ? !layers.fords : !layers.passes) continue;
       const isSelected = selected?.kind === 'chokepoint' && selected.id === cp.id;
-      if (!isSelected && getChokepointTierLodAlpha(cp.tier, zoom) <= 0.12) continue;
+      if (
+        !isSelected &&
+        state.toolMode !== 'connect_route' &&
+        getChokepointTierLodAlpha(cp.tier, zoom) <= 0.12
+      ) {
+        continue;
+      }
       const [wx, wy] = lonLatToWorld(cp.lon, cp.lat);
       const sx = panX + wx * scale;
       const sy = panY + wy * scale;
@@ -1886,7 +2043,7 @@ export function hitTestVectorSceneCandidates(
       const isSelectedRoute = selected?.kind === 'route' && selected.id === route.id;
       const isHovered = hoveredRouteId === route.id;
       const isConnected =
-        selected?.kind === 'settlement' &&
+        (selected?.kind === 'settlement' || selected?.kind === 'chokepoint') &&
         (route.from === selected.id || route.to === selected.id);
       if (
         (route.scaleLevel ?? 1) === 2 &&
@@ -2008,7 +2165,7 @@ export function snapScreenToVisibleWaterway(
     const isSelectedRoute = selected?.kind === 'route' && selected.id === route.id;
     const isHovered = hoveredRouteId === route.id;
     const isConnected =
-      selected?.kind === 'settlement' &&
+      (selected?.kind === 'settlement' || selected?.kind === 'chokepoint') &&
       (route.from === selected.id || route.to === selected.id);
     if (
       (route.scaleLevel ?? 1) === 2 &&

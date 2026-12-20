@@ -16,6 +16,7 @@ import { SchemaView } from './components/SchemaView';
 import {
   ERA_METADATA,
   GEO_REGIONS,
+  getSettlementDisplayName,
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
@@ -40,7 +41,14 @@ import {
   getChokepointCameraFocusZoom,
   getTierCameraFocusZoom,
 } from './engine/vectorOverlayRenderer';
-import { computeAllRoutePaths, computeVoronoiTerritories } from './engine/voronoiEngine';
+import {
+  computeAllRoutePaths,
+  computeVoronoiTerritories,
+  detectMajorRiverCrossingForLandRoute,
+  evaluateNearestRiverFordSuitability,
+  FORD_REQUIRED_WIDTH_M,
+  haversineKm,
+} from './engine/voronoiEngine';
 import {
   Chokepoint,
   ChokepointFactionId,
@@ -63,7 +71,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v13';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v14';
 
 const INITIAL_TIER_BY_ID = new Map<string, SettlementTier>(
   INITIAL_SETTLEMENTS.map((s) => [s.id, s.tier])
@@ -119,8 +127,10 @@ const LEGACY_FORD_SNAP_MIGRATIONS: Record<string, { oldLon: number; oldLat: numb
 
 function sanitizeChokepointsAndRoutes(
   rawChokepoints: Chokepoint[],
-  rawRoutes: RouteEdge[]
+  rawRoutes: RouteEdge[],
+  options?: { preserveImportedCoords?: boolean }
 ): { chokepoints: Chokepoint[]; routes: RouteEdge[] } {
+  const preserveCoords = Boolean(options?.preserveImportedCoords);
   const chokepoints: Chokepoint[] = rawChokepoints.map((c) => {
     const kind = normalizeChokepointKind(c.kind);
     const tier = normalizeChokepointTier(c.tier, c.id, c.scaleLevel);
@@ -135,16 +145,37 @@ function sanitizeChokepointsAndRoutes(
         sanjia_fenjin: 'neutral',
         zhanguo_qixiong: 'neutral',
       };
+    const resolvedLon = preserveCoords
+      ? Number.isFinite(c.lon)
+        ? c.lon
+        : (presetCoords?.lon ?? 112.45)
+      : presetCoords
+        ? presetCoords.lon
+        : isLegacyPos
+          ? mig.lon
+          : c.lon;
+    const resolvedLat = preserveCoords
+      ? Number.isFinite(c.lat)
+        ? c.lat
+        : (presetCoords?.lat ?? 34.62)
+      : presetCoords
+        ? presetCoords.lat
+        : isLegacyPos
+          ? mig.lat
+          : c.lat;
     return {
       ...c,
       kind,
       tier,
       factionByEra,
-      lon: presetCoords ? presetCoords.lon : isLegacyPos ? mig.lon : c.lon,
-      lat: presetCoords ? presetCoords.lat : isLegacyPos ? mig.lat : c.lat,
+      lon: resolvedLon,
+      lat: resolvedLat,
       controlsRouteId: kind === 'river_ford' ? undefined : c.controlsRouteId,
     };
   });
+  const initialActiveErasById = new Map(
+    INITIAL_ROUTES.filter((r) => r.activeEras).map((r) => [r.id, r.activeEras])
+  );
   const fordIds = new Set(chokepoints.filter((c) => c.kind === 'river_ford').map((c) => c.id));
   const routes: RouteEdge[] = rawRoutes.map((r) => {
     const fixedName =
@@ -155,7 +186,8 @@ function sanitizeChokepointsAndRoutes(
       r.routeType === 'river_way'
         ? []
         : (r.chokepointIds || []).filter((cid) => !fordIds.has(cid));
-    return { ...r, name: fixedName, chokepointIds: cleanIds };
+    const activeEras = r.activeEras ?? initialActiveErasById.get(r.id);
+    return { ...r, name: fixedName, chokepointIds: cleanIds, activeEras };
   });
   return { chokepoints, routes };
 }
@@ -240,6 +272,45 @@ function randomDistinctRgb(seed: number): [number, number, number] {
 }
 
 export default function App() {
+  const [bootStatus, setBootStatus] = useState<'loading' | 'ready'>('loading');
+  const [initialSrtmRaster, setInitialSrtmRaster] = useState<RawElevationRaster | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const timeoutId = window.setTimeout(() => {
+      if (active) setBootStatus('ready');
+    }, 3500);
+    loadRealChinaSRTM()
+      .then((raster) => {
+        if (!active) return;
+        window.clearTimeout(timeoutId);
+        setInitialSrtmRaster(raster);
+        setBootStatus('ready');
+      })
+      .catch(() => {
+        if (!active) return;
+        window.clearTimeout(timeoutId);
+        setBootStatus('ready');
+      });
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+    };
+  }, []);
+
+  if (bootStatus === 'loading') {
+    return (
+      <div className="h-screen w-screen bg-[#0B1117] text-[#E6EDF3] flex flex-col items-center justify-center gap-3 select-none">
+        <div className="h-7 w-7 rounded-full border-2 border-[#D99B26]/30 border-t-[#D99B26] animate-spin" />
+        <div className="text-xs tracking-wide text-[#9FB0C3]">正在载入九州实测高程底图…</div>
+      </div>
+    );
+  }
+
+  return <WorkbenchApp initialSrtmRaster={initialSrtmRaster} />;
+}
+
+function WorkbenchApp({ initialSrtmRaster }: { initialSrtmRaster: RawElevationRaster | null }) {
   const initial = useMemo(() => loadInitialState(), []);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('map');
@@ -269,24 +340,9 @@ export default function App() {
     setRouteProfileProbe(null);
   }, [selected]);
   const [toast, setToast] = useState<string | null>(null);
-  const [rawDemRaster, setRawDemRaster] = useState<RawElevationRaster | null>(null);
+  const [rawDemRaster, setRawDemRaster] = useState<RawElevationRaster | null>(initialSrtmRaster);
   const [isCustomDem, setIsCustomDem] = useState(false);
   const demFileInputRef = useRef<HTMLInputElement>(null);
-
-  // Load real bundled NASA SRTM + GMTED2010 China DEM automatically on startup
-  useEffect(() => {
-    let active = true;
-    loadRealChinaSRTM()
-      .then((raster) => {
-        if (active) setRawDemRaster(raster);
-      })
-      .catch(() => {
-        // Fallback silently to procedural China DEM if asset unavailable
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const toastTimerRef = useRef<number | null>(null);
 
@@ -317,7 +373,7 @@ export default function App() {
     };
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, durationMs = 2600) => {
     setToast(msg);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -325,7 +381,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       toastTimerRef.current = null;
       setToast((cur) => (cur === msg ? null : cur));
-    }, 2400);
+    }, durationMs);
   };
 
   // Build China DEM from real SRTM satellite raster (or custom uploaded DEM PNG)
@@ -342,29 +398,188 @@ export default function App() {
   const effectiveSettlements =
     deferredSettlements.length === settlements.length ? deferredSettlements : settlements;
 
-  // Real-time Cost-Weighted / Euclidean Voronoi computation
-  const voronoi = useMemo(
-    () => computeVoronoiTerritories(dem, effectiveSettlements, routes, deferredConfig),
-    [dem, effectiveSettlements, routes, deferredConfig]
+  const eraActiveRoutes = useMemo(
+    () => routes.filter((r) => !r.activeEras || r.activeEras.includes(era)),
+    [routes, era]
   );
 
-  // Only land passes (关隘) can pull land-route geometry; sliding a 津渡 NEVER triggers A* recomputation!
-  const landPassKey = chokepoints
-    .filter((c) => c.kind !== 'river_ford')
+  // Real-time Cost-Weighted / Euclidean Voronoi computation
+  const voronoi = useMemo(
+    () => computeVoronoiTerritories(dem, effectiveSettlements, eraActiveRoutes, deferredConfig),
+    [dem, effectiveSettlements, eraActiveRoutes, deferredConfig]
+  );
+
+  // Include all land passes plus any river ford referenced as a route endpoint so unified nodes get real DEM A* routing,
+  // while sliding an unconnected custom ford along a river never triggers unnecessary A* recomputation.
+  const routeEndpointIdSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of eraActiveRoutes) {
+      s.add(r.from);
+      s.add(r.to);
+    }
+    return s;
+  }, [eraActiveRoutes]);
+  const routingChokepointKey = chokepoints
+    .filter((c) => c.kind !== 'river_ford' || routeEndpointIdSet.has(c.id))
     .map((c) => `${c.id}:${c.lon},${c.lat}`)
     .join('|');
-  const landPassesForRouting = useMemo(
-    () => chokepoints.filter((c) => c.kind !== 'river_ford'),
+  const chokepointsForRouting = useMemo(
+    () => chokepoints.filter((c) => c.kind !== 'river_ford' || routeEndpointIdSet.has(c.id)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [landPassKey]
+    [routingChokepointKey]
   );
-  const deferredLandPasses = useDeferredValue(landPassesForRouting);
+  const deferredRoutingChokepoints = useDeferredValue(chokepointsForRouting);
 
   // Real terrain-following least-cost geographic paths for every strategic route (A* on SRTM DEM)
   const routePaths = useMemo(
-    () => computeAllRoutePaths(routes, effectiveSettlements, deferredLandPasses, dem, deferredConfig),
-    [routes, effectiveSettlements, deferredLandPasses, dem, deferredConfig]
+    () =>
+      computeAllRoutePaths(
+        eraActiveRoutes,
+        effectiveSettlements,
+        deferredRoutingChokepoints,
+        dem,
+        deferredConfig
+      ),
+    [eraActiveRoutes, effectiveSettlements, deferredRoutingChokepoints, dem, deferredConfig]
   );
+
+  const revalidateRoutesAfterNodeMove = (
+    nodeKind: 'settlement' | 'chokepoint',
+    nodeId: string,
+    nextSettlements: Settlement[],
+    nextChokepoints: Chokepoint[]
+  ) => {
+    const incidentLandRoutes = routes.filter(
+      (r) => r.routeType !== 'river_way' && (r.from === nodeId || r.to === nodeId)
+    );
+    if (incidentLandRoutes.length === 0) return;
+
+    const freshVoronoi =
+      nodeKind === 'settlement'
+        ? computeVoronoiTerritories(dem, nextSettlements, routes, config)
+        : voronoi;
+
+    const getOwnerIn = (lon: number, lat: number): string | null => {
+      const gx = Math.max(
+        0,
+        Math.min(
+          freshVoronoi.width - 1,
+          Math.round(
+            ((lon - dem.bounds.lonMin) / (dem.bounds.lonMax - dem.bounds.lonMin)) *
+              (freshVoronoi.width - 1)
+          )
+        )
+      );
+      const gy = Math.max(
+        0,
+        Math.min(
+          freshVoronoi.height - 1,
+          Math.round(
+            ((dem.bounds.latMax - lat) / (dem.bounds.latMax - dem.bounds.latMin)) *
+              (freshVoronoi.height - 1)
+          )
+        )
+      );
+      const ownerIdx = freshVoronoi.ownerIndex[gy * freshVoronoi.width + gx];
+      return ownerIdx >= 0 && nextSettlements[ownerIdx] ? nextSettlements[ownerIdx].id : null;
+    };
+
+    const resolveIn = (id: string) => {
+      const st = nextSettlements.find((s) => s.id === id);
+      if (st) {
+        return {
+          id: st.id,
+          name: getSettlementDisplayName(st, era),
+          lon: st.lon,
+          lat: st.lat,
+          kind: 'settlement' as const,
+        };
+      }
+      const cp = nextChokepoints.find((c) => c.id === id);
+      if (cp) {
+        return {
+          id: cp.id,
+          name: cp.name,
+          lon: cp.lon,
+          lat: cp.lat,
+          kind: cp.kind,
+        };
+      }
+      return null;
+    };
+
+    const invalidIds = new Set<string>();
+    const reasonSummaries: string[] = [];
+
+    for (const r of incidentLandRoutes) {
+      const fromNode = resolveIn(r.from);
+      const toNode = resolveIn(r.to);
+      if (!fromNode || !toNode) continue;
+
+      const reasons: string[] = [];
+
+      // 1. Wide-river crossing guard (fresh DEM path at landed coordinates)
+      const crossing = detectMajorRiverCrossingForLandRoute(
+        fromNode,
+        toNode,
+        r.routeType,
+        dem,
+        config,
+        nextChokepoints
+      );
+      if (crossing.blocked) {
+        const riverNames = crossing.blockingCrossings
+          .map((bc) => `${bc.river.name.replace(/（.*）/, '')}(约${bc.estimatedWidthM}m)`)
+          .join('、');
+        reasons.push(`跨宽河「${riverNames}」无津渡`);
+      }
+
+      // 2. Voronoi adjacency / node reach rule (mirrors handleToggleRoute)
+      const bothSettlements = fromNode.kind === 'settlement' && toNode.kind === 'settlement';
+      const fromOwnerId =
+        fromNode.kind === 'settlement' ? fromNode.id : getOwnerIn(fromNode.lon, fromNode.lat);
+      const toOwnerId =
+        toNode.kind === 'settlement' ? toNode.id : getOwnerIn(toNode.lon, toNode.lat);
+      const adj =
+        fromOwnerId && toOwnerId
+          ? freshVoronoi.statsById[fromOwnerId]?.adjacencies.find((a) => a.neighborId === toOwnerId)
+          : undefined;
+      const sameOrAdjTerritory =
+        Boolean(adj) || (fromOwnerId !== null && fromOwnerId === toOwnerId);
+      const hasCompanionWaterway = routes.some(
+        (other) =>
+          other.routeType === 'river_way' &&
+          ((other.from === r.from && other.to === r.to) ||
+            (other.from === r.to && other.to === r.from))
+      );
+      const withinNodeReach = haversineKm(fromNode.lon, fromNode.lat, toNode.lon, toNode.lat) <= 220;
+
+      if (bothSettlements) {
+        if (!adj && !hasCompanionWaterway) {
+          reasons.push('两城疆域已不再相邻');
+        }
+      } else {
+        if (!sameOrAdjTerritory && !withinNodeReach) {
+          reasons.push('超出相邻节点直连范围');
+        }
+      }
+
+      if (reasons.length > 0) {
+        invalidIds.add(r.id);
+        reasonSummaries.push(`${fromNode.name} ⇄ ${toNode.name}（${reasons.join('，')}）`);
+      }
+    }
+
+    if (invalidIds.size === 0) return;
+
+    setRoutes((prev) => prev.filter((r) => !invalidIds.has(r.id)));
+    if (selected?.kind === 'route' && invalidIds.has(selected.id)) {
+      setSelected(null);
+    }
+    const preview = reasonSummaries.slice(0, 2).join('；');
+    const more = reasonSummaries.length > 2 ? ` 等共 ${reasonSummaries.length} 条` : '';
+    showToast(`位移后已自动断开失效陆路：${preview}${more}`, 4600);
+  };
 
   // Handlers
   const handleMoveSettlement = (id: string, lon: number, lat: number) => {
@@ -372,14 +587,36 @@ export default function App() {
     setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, lon, lat } : s)));
   };
 
+  const handleFinishMoveNode = (
+    kind: 'settlement' | 'chokepoint',
+    id: string,
+    lon: number,
+    lat: number
+  ) => {
+    if (kind === 'settlement') {
+      if (isPresetHistoricalSettlement(id)) return;
+      const nextSettlements = settlements.map((s) => (s.id === id ? { ...s, lon, lat } : s));
+      revalidateRoutesAfterNodeMove('settlement', id, nextSettlements, chokepoints);
+    } else {
+      if (isPresetHistoricalChokepoint(id)) return;
+      const nextChokepoints = chokepoints.map((c) => (c.id === id ? { ...c, lon, lat } : c));
+      revalidateRoutesAfterNodeMove('chokepoint', id, settlements, nextChokepoints);
+    }
+  };
+
   const handleUpdateSettlement = (id: string, patch: Partial<Settlement>) => {
-    const safePatch = isPresetHistoricalSettlement(id)
+    const safePatch: Partial<Settlement> = isPresetHistoricalSettlement(id)
       ? (() => {
           const { lon: _lockedLon, lat: _lockedLat, ...rest } = patch;
           return rest;
         })()
       : patch;
-    setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, ...safePatch } : s)));
+    const coordChanged = safePatch.lon !== undefined || safePatch.lat !== undefined;
+    const nextSettlements = settlements.map((s) => (s.id === id ? { ...s, ...safePatch } : s));
+    setSettlements(nextSettlements);
+    if (coordChanged) {
+      revalidateRoutesAfterNodeMove('settlement', id, nextSettlements, chokepoints);
+    }
   };
 
   const handleDeleteSettlement = (id: string) => {
@@ -429,7 +666,9 @@ export default function App() {
     if (isFord) {
       delete safePatch.controlsRouteId;
     }
-    setChokepoints((prev) => prev.map((c) => (c.id === id ? { ...c, ...safePatch } : c)));
+    const coordChanged = safePatch.lon !== undefined || safePatch.lat !== undefined;
+    const nextChokepoints = chokepoints.map((c) => (c.id === id ? { ...c, ...safePatch } : c));
+    setChokepoints(nextChokepoints);
     if (!isFord && 'controlsRouteId' in safePatch) {
       setRoutes((prev) =>
         prev.map((r) => {
@@ -441,22 +680,44 @@ export default function App() {
         })
       );
     }
+    if (coordChanged) {
+      revalidateRoutesAfterNodeMove('chokepoint', id, settlements, nextChokepoints);
+    }
   };
 
-  const handleDeleteChokepoint = (id: string) => {
-    const target = chokepoints.find((c) => c.id === id);
-    setChokepoints((prev) => prev.filter((c) => c.id !== id));
-    setRoutes((prev) =>
-      prev.map((r) => ({ ...r, chokepointIds: r.chokepointIds.filter((cid) => cid !== id) }))
-    );
-    setSelected(null);
-    showToast(target?.kind === 'river_ford' ? '已移除津渡节点' : '已移除关隘节点');
+  const resolveGraphNode = (
+    id: string
+  ): {
+    id: string;
+    name: string;
+    lon: number;
+    lat: number;
+    kind: 'settlement' | 'mountain_pass' | 'river_ford';
+  } | null => {
+    const st = settlements.find((s) => s.id === id);
+    if (st) {
+      return {
+        id: st.id,
+        name: getSettlementDisplayName(st, era),
+        lon: st.lon,
+        lat: st.lat,
+        kind: 'settlement',
+      };
+    }
+    const cp = chokepoints.find((c) => c.id === id);
+    if (cp) {
+      return {
+        id: cp.id,
+        name: cp.name,
+        lon: cp.lon,
+        lat: cp.lat,
+        kind: cp.kind,
+      };
+    }
+    return null;
   };
 
-  const handleAddChokepoint = (lon: number, lat: number, kind: ChokepointKind) => {
-    const isFord = kind === 'river_ford';
-    const countOfKind = chokepoints.filter((c) => c.kind === kind).length + 1;
-    const id = `${isFord ? 'ford' : 'pass'}_custom_${Date.now().toString(36).slice(-4)}`;
+  const getOwnerSettlementIdAt = (lon: number, lat: number): string | null => {
     const gx = Math.max(
       0,
       Math.min(
@@ -472,14 +733,61 @@ export default function App() {
       )
     );
     const ownerIdx = voronoi.ownerIndex[gy * voronoi.width + gx];
-    const ownerSettlement = ownerIdx >= 0 ? settlements[ownerIdx] : undefined;
+    return ownerIdx >= 0 && settlements[ownerIdx] ? settlements[ownerIdx].id : null;
+  };
+
+  const handleDeleteChokepoint = (id: string) => {
+    const target = chokepoints.find((c) => c.id === id);
+    const incidentCount = routes.filter((r) => r.from === id || r.to === id).length;
+    setChokepoints((prev) => prev.filter((c) => c.id !== id));
+    setRoutes((prev) =>
+      prev
+        .filter((r) => r.from !== id && r.to !== id)
+        .map((r) => ({ ...r, chokepointIds: r.chokepointIds.filter((cid) => cid !== id) }))
+    );
+    setSelected(null);
+    const baseMsg = target?.kind === 'river_ford' ? '已移除津渡节点' : '已移除关隘节点';
+    showToast(incidentCount > 0 ? `${baseMsg}，并清理 ${incidentCount} 条相连路段` : baseMsg);
+  };
+
+  const handleAddChokepoint = (lon: number, lat: number, kind: ChokepointKind) => {
+    const isFord = kind === 'river_ford';
+    let fordRiverInfo: { riverName: string; widthM: number } | null = null;
+    if (isFord) {
+      const riverEval = evaluateNearestRiverFordSuitability(
+        lon,
+        lat,
+        dem,
+        config.usePaleoGeography,
+        26
+      );
+      if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
+        if (riverEval.suitability !== 'suitable') {
+          showToast(`「${riverEval.river.name}」此处不宜建津渡：${riverEval.reasonText}`);
+          return;
+        }
+        fordRiverInfo = {
+          riverName: riverEval.river.name,
+          widthM: riverEval.estimatedWidthM,
+        };
+      }
+    }
+
+    const countOfKind = chokepoints.filter((c) => c.kind === kind).length + 1;
+    const id = `${isFord ? 'ford' : 'pass'}_custom_${Date.now().toString(36).slice(-4)}`;
+    const ownerId = getOwnerSettlementIdAt(lon, lat);
+    const ownerSettlement = ownerId ? settlements.find((s) => s.id === ownerId) : undefined;
     const factionByEra: Record<EraId, ChokepointFactionId> = ownerSettlement
       ? { ...ownerSettlement.factionByEra }
       : { pingwang_dongqian: 'neutral', sanjia_fenjin: 'neutral', zhanguo_qixiong: 'neutral' };
     const newNode: Chokepoint = {
       id,
       name: isFord ? `新津渡${countOfKind}` : `新关隘${countOfKind}`,
-      modernRef: isFord ? '自定义水道津渡' : '自定义陆路关隘',
+      modernRef: isFord
+        ? fordRiverInfo
+          ? `${fordRiverInfo.riverName}自定义渡口（宽约 ${fordRiverInfo.widthM}m）`
+          : '自定义水道津渡'
+        : '自定义陆路关隘',
       kind,
       tier: 'medium',
       lon: Number(lon.toFixed(isFord ? 4 : 3)),
@@ -489,7 +797,26 @@ export default function App() {
     setChokepoints((prev) => [...prev, newNode]);
     setSelected({ kind: 'chokepoint', id });
     setToolMode('select');
-    showToast(isFord ? `已沿水道放置津渡「${newNode.name}」` : `已放置关隘「${newNode.name}」`);
+    showToast(
+      isFord
+        ? fordRiverInfo
+          ? `已沿「${fordRiverInfo.riverName}」（宽约 ${fordRiverInfo.widthM}m）放置津渡「${newNode.name}」`
+          : `已沿水道放置津渡「${newNode.name}」`
+        : `已放置关隘「${newNode.name}」`
+    );
+  };
+
+  const formatCrossingBlockedToast = (
+    crossing: ReturnType<typeof detectMajorRiverCrossingForLandRoute>
+  ): string => {
+    const riverDesc = crossing.blockingCrossings
+      .map((bc) => `「${bc.river.name.replace(/（.*）/, '')}」（宽约 ${bc.estimatedWidthM}m）`)
+      .join('、');
+    const fordHint =
+      crossing.suggestedFords.length > 0
+        ? `请先连至沿河津渡（推荐：${crossing.suggestedFords.map((f) => f.name).join('、')}），再分段通往对岸`
+        : '请先在宜渡宽河段放置津渡节点后再分段连线';
+    return `陆路无法直跨宽河段${riverDesc}：${fordHint}`;
   };
 
   const handleAddCompanionRoute = (fromId: string, toId: string, routeType: RouteType) => {
@@ -503,13 +830,30 @@ export default function App() {
       return;
     }
 
-    const fromCity = settlements.find((s) => s.id === fromId);
-    const toCity = settlements.find((s) => s.id === toId);
+    const fromNode = resolveGraphNode(fromId);
+    const toNode = resolveGraphNode(toId);
+    if (!fromNode || !toNode) return;
+
+    if (routeType !== 'river_way') {
+      const crossing = detectMajorRiverCrossingForLandRoute(
+        fromNode,
+        toNode,
+        routeType,
+        dem,
+        config,
+        chokepoints
+      );
+      if (crossing.blocked) {
+        showToast(formatCrossingBlockedToast(crossing));
+        return;
+      }
+    }
+
     const suffix = routeType === 'river_way' ? 'water' : 'land';
     const labelSuffix =
       routeType === 'river_way' ? '水道' : routeType === 'mountain_trail' ? '山道' : '官道';
-    const autoName = `${(fromCity?.name ?? '').slice(0, 1)}${(toCity?.name ?? '').slice(0, 1)}${labelSuffix}`;
-    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}_${suffix}_${Date.now().toString(36).slice(-3)}`;
+    const autoName = `${fromNode.name.slice(0, 1)}${toNode.name.slice(0, 1)}${labelSuffix}`;
+    const id = `route_${fromId.replace(/^(city|pass|ford)_/, '')}_${toId.replace(/^(city|pass|ford)_/, '')}_${suffix}_${Date.now().toString(36).slice(-3)}`;
     const nextRoute: RouteEdge = {
       id,
       name: autoName,
@@ -522,7 +866,7 @@ export default function App() {
     setRoutes((prev) => [...prev, nextRoute]);
     setSelected({ kind: 'route', id });
     showToast(
-      `已为「${fromCity?.name ?? fromId} ⇄ ${toCity?.name ?? toId}」${
+      `已为「${fromNode.name} ⇄ ${toNode.name}」${
         routeType === 'river_way' ? '叠加并行水路（水陆双通）' : '补全并行陆路（水陆双通）'
       }`
     );
@@ -534,37 +878,76 @@ export default function App() {
     );
     const existingLand = pairRoutes.find((r) => r.routeType !== 'river_way');
     const existingWater = pairRoutes.find((r) => r.routeType === 'river_way');
-    const fromCity = settlements.find((s) => s.id === fromId);
-    const toCity = settlements.find((s) => s.id === toId);
+    const fromNode = resolveGraphNode(fromId);
+    const toNode = resolveGraphNode(toId);
+    if (!fromNode || !toNode) return;
 
     // Pure land toggle: None -> Land -> Disconnect Land (never accidentally creates or deletes waterways)
     if (existingLand) {
       setRoutes((prev) => prev.filter((r) => r.id !== existingLand.id));
       if (selected?.kind === 'route' && selected.id === existingLand.id) setSelected(null);
       showToast(
-        `已断开「${fromCity?.name ?? fromId} ⇄ ${toCity?.name ?? toId}」陆路通道${
+        `已断开「${fromNode.name} ⇄ ${toNode.name}」陆路通道${
           existingWater ? '（并行水路已保留）' : ''
         }`
       );
       return;
     }
 
-    // Industry-standard SLG adjacency rule: only territories sharing a real Voronoi border (or an existing waterway pair) can connect directly
-    const adj = voronoi.statsById[fromId]?.adjacencies.find((a) => a.neighborId === toId);
+    // Adjacency rule:
+    // - City <-> City: must share a Voronoi border (or existing waterway)
+    // - Pass/Ford involved: owner territories same/adjacent OR within 220km neighbor reach
+    const bothSettlements = fromNode.kind === 'settlement' && toNode.kind === 'settlement';
+    const fromOwnerId =
+      fromNode.kind === 'settlement' ? fromNode.id : getOwnerSettlementIdAt(fromNode.lon, fromNode.lat);
+    const toOwnerId =
+      toNode.kind === 'settlement' ? toNode.id : getOwnerSettlementIdAt(toNode.lon, toNode.lat);
+    const adj =
+      fromOwnerId && toOwnerId
+        ? voronoi.statsById[fromOwnerId]?.adjacencies.find((a) => a.neighborId === toOwnerId)
+        : undefined;
+    const sameOrAdjTerritory =
+      Boolean(adj) || (fromOwnerId !== null && fromOwnerId === toOwnerId);
+    const withinNodeReach = haversineKm(fromNode.lon, fromNode.lat, toNode.lon, toNode.lat) <= 220;
 
-    if (!adj && !existingWater) {
+    if (bothSettlements && !adj && !existingWater) {
       showToast(
-        `无法跨区建路：「${fromCity?.name ?? fromId}」与「${toCity?.name ?? toId}」辖区并不接壤，仅允许相邻辖区直接连线`
+        `无法跨区建路：「${fromNode.name}」与「${toNode.name}」辖区并不接壤，仅允许相邻辖区直接连线`
+      );
+      return;
+    }
+    if (!bothSettlements && !sameOrAdjTerritory && !withinNodeReach && !existingWater) {
+      showToast(
+        `距离过远：「${fromNode.name}」与「${toNode.name}」不在相邻辖区或邻近范围内，请逐段连接`
       );
       return;
     }
 
     const inferredType: RouteType =
-      adj?.borderType === 'mountain_ridge' ? 'mountain_trail' : 'official_road';
-    const labelSuffix = inferredType === 'mountain_trail' ? '山道' : '官道';
-    const autoName = `${(fromCity?.name ?? '').slice(0, 1)}${(toCity?.name ?? '').slice(0, 1)}${labelSuffix}`;
+      fromNode.kind === 'mountain_pass' ||
+      toNode.kind === 'mountain_pass' ||
+      adj?.borderType === 'mountain_ridge'
+        ? 'mountain_trail'
+        : 'official_road';
 
-    const id = `route_${fromId.replace('city_', '')}_${toId.replace('city_', '')}_land_${Date.now().toString(36).slice(-3)}`;
+    // Per-reach river-width crossing guard: block crossing wide river reaches (>=180m) unless an endpoint is a river_ford on that river
+    const crossing = detectMajorRiverCrossingForLandRoute(
+      fromNode,
+      toNode,
+      inferredType,
+      dem,
+      config,
+      chokepoints
+    );
+    if (crossing.blocked) {
+      showToast(formatCrossingBlockedToast(crossing));
+      return;
+    }
+
+    const labelSuffix = inferredType === 'mountain_trail' ? '山道' : '官道';
+    const autoName = `${fromNode.name.slice(0, 1)}${toNode.name.slice(0, 1)}${labelSuffix}`;
+
+    const id = `route_${fromId.replace(/^(city|pass|ford)_/, '')}_${toId.replace(/^(city|pass|ford)_/, '')}_land_${Date.now().toString(36).slice(-3)}`;
     const nextRoute: RouteEdge = {
       id,
       name: autoName,
@@ -577,10 +960,73 @@ export default function App() {
     setRoutes((prev) => [...prev, nextRoute]);
     setSelected({ kind: 'route', id });
     showToast(
-      `已建立「${fromCity?.name} ⇄ ${toCity?.name}」${
+      `已建立「${fromNode.name} ⇄ ${toNode.name}」${
         inferredType === 'mountain_trail' ? '山道陆路' : '官道陆路'
-      }${existingWater ? '' : '（如需开通水运，可在右侧面板叠加并行水路）'}`
+      }${existingWater ? '' : ''}`
     );
+  };
+
+  const handleSplitRouteAtChokepoint = (routeId: string, chokepointId: string) => {
+    const targetRoute = routes.find((r) => r.id === routeId);
+    const cp = chokepoints.find((c) => c.id === chokepointId);
+    if (!targetRoute || !cp) return;
+    if (targetRoute.from === chokepointId || targetRoute.to === chokepointId) return;
+
+    const fromNode = resolveGraphNode(targetRoute.from);
+    const toNode = resolveGraphNode(targetRoute.to);
+    if (!fromNode || !toNode) return;
+
+    const baseName = targetRoute.name || `${fromNode.name}${toNode.name}`;
+    const isWater = targetRoute.routeType === 'river_way';
+    const suffix = isWater ? 'water' : 'land';
+    const ts = Date.now().toString(36).slice(-3);
+
+    const hasFirst = routes.some(
+      (r) =>
+        r.id !== routeId &&
+        ((r.from === targetRoute.from && r.to === cp.id) ||
+          (r.from === cp.id && r.to === targetRoute.from)) &&
+        (isWater ? r.routeType === 'river_way' : r.routeType !== 'river_way')
+    );
+    const hasSecond = routes.some(
+      (r) =>
+        r.id !== routeId &&
+        ((r.from === cp.id && r.to === targetRoute.to) ||
+          (r.from === targetRoute.to && r.to === cp.id)) &&
+        (isWater ? r.routeType === 'river_way' : r.routeType !== 'river_way')
+    );
+
+    const newEdges: RouteEdge[] = [];
+    if (!hasFirst) {
+      newEdges.push({
+        id: `route_${targetRoute.from.replace(/^(city|pass|ford)_/, '')}_${cp.id.replace(/^(city|pass|ford)_/, '')}_${suffix}_${ts}a`,
+        name: `${baseName}（${fromNode.name}—${cp.name}）`,
+        nameSource: targetRoute.nameSource ?? 'geographic',
+        scaleLevel: targetRoute.scaleLevel,
+        from: targetRoute.from,
+        to: cp.id,
+        routeType: targetRoute.routeType,
+        chokepointIds: [],
+        note: targetRoute.note,
+      });
+    }
+    if (!hasSecond) {
+      newEdges.push({
+        id: `route_${cp.id.replace(/^(city|pass|ford)_/, '')}_${targetRoute.to.replace(/^(city|pass|ford)_/, '')}_${suffix}_${ts}b`,
+        name: `${baseName}（${cp.name}—${toNode.name}）`,
+        nameSource: targetRoute.nameSource ?? 'geographic',
+        scaleLevel: targetRoute.scaleLevel,
+        from: cp.id,
+        to: targetRoute.to,
+        routeType: targetRoute.routeType,
+        chokepointIds: [],
+        note: targetRoute.note,
+      });
+    }
+
+    setRoutes((prev) => [...prev.filter((r) => r.id !== routeId), ...newEdges]);
+    setSelected({ kind: 'chokepoint', id: cp.id });
+    showToast(`已按「${cp.name}」拆分路线：${fromNode.name} ⇄ ${cp.name} ⇄ ${toNode.name}`);
   };
 
   const handleUpdateRoute = (id: string, patch: Partial<RouteEdge>) => {
@@ -644,7 +1090,7 @@ export default function App() {
     const gj = buildMasterGeoJSON(
       settlements,
       chokepoints,
-      routes,
+      eraActiveRoutes,
       dem,
       voronoi,
       era,
@@ -664,7 +1110,7 @@ export default function App() {
       regionId,
       settlements,
       chokepoints,
-      routes,
+      eraActiveRoutes,
       dem,
       voronoi,
       era,
@@ -698,6 +1144,8 @@ export default function App() {
           const [lon, lat] = f.geometry.coordinates;
           const activeF = (f.properties.faction_active || 'zhou') as FactionId;
           const stId = String(f.id || `city_${nextSettlements.length + 1}`);
+          const parsedLon = Number(lon);
+          const parsedLat = Number(lat);
           nextSettlements.push({
             id: stId,
             name: String(f.properties.base_name || f.properties.name || '未命名城池'),
@@ -706,8 +1154,8 @@ export default function App() {
                 ? f.properties.name_by_era
                 : INITIAL_SETTLEMENT_NAME_BY_ERA.get(stId),
             modernRef: String(f.properties.modern_ref || ''),
-            lon: PRESET_SETTLEMENT_COORDS.get(stId)?.lon ?? Number(lon),
-            lat: PRESET_SETTLEMENT_COORDS.get(stId)?.lat ?? Number(lat),
+            lon: Number.isFinite(parsedLon) ? parsedLon : (PRESET_SETTLEMENT_COORDS.get(stId)?.lon ?? 112.45),
+            lat: Number.isFinite(parsedLat) ? parsedLat : (PRESET_SETTLEMENT_COORDS.get(stId)?.lat ?? 34.62),
             tier: normalizeSettlementTier(
               f.properties.tier,
               String(f.id || `city_${nextSettlements.length + 1}`)
@@ -737,14 +1185,20 @@ export default function App() {
           const [lon, lat] = f.geometry.coordinates;
           const cpId = String(f.id || `pass_${nextChokepoints.length + 1}`);
           const kind = normalizeChokepointKind(f.properties.kind);
+          const parsedLon = Number(lon);
+          const parsedLat = Number(lat);
           nextChokepoints.push({
             id: cpId,
             name: String(f.properties.name || (kind === 'river_ford' ? '未命名津渡' : '未命名关隘')),
             modernRef: String(f.properties.modern_ref || ''),
             kind,
             tier: normalizeChokepointTier(f.properties.tier, cpId, f.properties.scale_level),
-            lon: PRESET_CHOKEPOINT_COORDS.get(cpId)?.lon ?? Number(lon),
-            lat: PRESET_CHOKEPOINT_COORDS.get(cpId)?.lat ?? Number(lat),
+            lon: Number.isFinite(parsedLon) ? parsedLon : (PRESET_CHOKEPOINT_COORDS.get(cpId)?.lon ?? 112.45),
+            lat: Number.isFinite(parsedLat) ? parsedLat : (PRESET_CHOKEPOINT_COORDS.get(cpId)?.lat ?? 34.62),
+            factionByEra:
+              f.properties.faction_by_era && typeof f.properties.faction_by_era === 'object'
+                ? f.properties.faction_by_era
+                : undefined,
             controlsRouteId:
               kind === 'river_ford' ? undefined : f.properties.controls_route_id || undefined,
             scaleLevel: f.properties.scale_level === 2 ? 2 : 1,
@@ -756,6 +1210,11 @@ export default function App() {
             rawNameSource === 'historical' || rawNameSource === 'geographic'
               ? rawNameSource
               : undefined;
+          const rawActiveEras = Array.isArray(f.properties.active_eras)
+            ? f.properties.active_eras.filter(
+                (e: unknown): e is EraId => typeof e === 'string' && e in ERA_METADATA
+              )
+            : undefined;
           nextRoutes.push({
             id: String(f.id || `route_${nextRoutes.length + 1}`),
             name: typeof f.properties.name === 'string' && f.properties.name.trim()
@@ -768,6 +1227,7 @@ export default function App() {
             chokepointIds: Array.isArray(f.properties.via_chokepoints)
               ? f.properties.via_chokepoints
               : [],
+            activeEras: rawActiveEras && rawActiveEras.length > 0 ? rawActiveEras : undefined,
             scaleLevel: f.properties.scale_level === 2 ? 2 : 1,
             note: f.properties.note || '',
           });
@@ -803,14 +1263,24 @@ export default function App() {
         }));
       }
 
-      const sanitized = sanitizeChokepointsAndRoutes(nextChokepoints, nextRoutes);
+      const validNodeIds = new Set<string>([
+        ...nextSettlements.map((s) => s.id),
+        ...nextChokepoints.map((c) => c.id),
+      ]);
+      const validRoutes = nextRoutes.filter(
+        (r) => validNodeIds.has(r.from) && validNodeIds.has(r.to)
+      );
+      const droppedRoutes = nextRoutes.length - validRoutes.length;
+      const sanitized = sanitizeChokepointsAndRoutes(nextChokepoints, validRoutes, {
+        preserveImportedCoords: true,
+      });
       setSettlements(nextSettlements);
       setChokepoints(sanitized.chokepoints);
       setRoutes(sanitized.routes);
       setSelected({ kind: 'settlement', id: nextSettlements[0].id });
       return {
         ok: true,
-        message: `无损导入成功：${nextSettlements.length} 座城池（含地理区块）、${sanitized.chokepoints.length} 处关隘津渡、${sanitized.routes.length} 条水陆通道（含正式命名）。`,
+        message: `无损导入成功：${nextSettlements.length} 座城池（含地理区块）、${sanitized.chokepoints.length} 处关隘津渡、${sanitized.routes.length} 条水陆通道${droppedRoutes > 0 ? `（已自动过滤 ${droppedRoutes} 条跨区悬空通道）` : '（含正式命名）'}。`,
       };
     } catch {
       return { ok: false, message: 'JSON 解析失败，请确认文件格式有效。' };
@@ -1173,7 +1643,7 @@ export default function App() {
             voronoi={voronoi}
             settlements={settlements}
             chokepoints={chokepoints}
-            routes={routes}
+            routes={eraActiveRoutes}
             routePaths={routePaths}
             era={era}
             config={config}
@@ -1186,6 +1656,7 @@ export default function App() {
             onSelect={setSelected}
             onMoveSettlement={handleMoveSettlement}
             onMoveChokepoint={handleMoveChokepoint}
+            onFinishMoveNode={handleFinishMoveNode}
             onAddSettlement={handleAddSettlement}
             onAddChokepoint={handleAddChokepoint}
             onToggleRoute={handleToggleRoute}
@@ -1196,7 +1667,7 @@ export default function App() {
             selected={selected}
             settlements={settlements}
             chokepoints={chokepoints}
-            routes={routes}
+            routes={eraActiveRoutes}
             routePaths={routePaths}
             dem={dem}
             voronoi={voronoi}
@@ -1210,6 +1681,7 @@ export default function App() {
             onUpdateRoute={handleUpdateRoute}
             onDeleteRoute={handleDeleteRoute}
             onAddCompanionRoute={handleAddCompanionRoute}
+            onSplitRouteAtChokepoint={handleSplitRouteAtChokepoint}
             onJumpCamera={jumpCamera}
             onExportGeoRegionGeoJSON={handleExportGeoRegionGeoJSON}
             onHoverRouteProbe={setRouteProfileProbe}
@@ -1220,7 +1692,7 @@ export default function App() {
         <SchemaView
           settlements={settlements}
           chokepoints={chokepoints}
-          routes={routes}
+          routes={eraActiveRoutes}
           routePaths={routePaths}
           dem={dem}
           voronoi={voronoi}
@@ -1234,7 +1706,7 @@ export default function App() {
         <DataTableView
           settlements={settlements}
           chokepoints={chokepoints}
-          routes={routes}
+          routes={eraActiveRoutes}
           routePaths={routePaths}
           dem={dem}
           voronoi={voronoi}
@@ -1254,8 +1726,8 @@ export default function App() {
             const r = routes.find((rt) => rt.id === id);
             setSelected({ kind: 'route', id });
             if (r) {
-              const a = settlements.find((s) => s.id === r.from);
-              const b = settlements.find((s) => s.id === r.to);
+              const a = resolveGraphNode(r.from);
+              const b = resolveGraphNode(r.to);
               if (a && b) {
                 jumpCamera(
                   (a.lon + b.lon) / 2,

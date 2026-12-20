@@ -130,15 +130,30 @@ export interface Chokepoint {
 
 export type RouteNameSource = 'historical' | 'geographic';
 
+export type GraphNodeKind = 'settlement' | 'mountain_pass' | 'river_ford';
+
+export interface GraphNodeInfo {
+  id: string;
+  kind: GraphNodeKind;
+  name: string;
+  lon: number;
+  lat: number;
+  settlement?: Settlement;
+  chokepoint?: Chokepoint;
+}
+
 export interface RouteEdge {
   id: string;
   name?: string;
   nameSource?: RouteNameSource;
   scaleLevel?: 1 | 2;
+  /** Unified graph vertex ID: may reference either a Settlement (`city_*`) or a Chokepoint (`pass_*`). */
   from: string;
+  /** Unified graph vertex ID: may reference either a Settlement (`city_*`) or a Chokepoint (`pass_*`). */
   to: string;
   routeType: RouteType;
   chokepointIds: string[];
+  activeEras?: EraId[];
   note?: string;
 }
 
@@ -187,6 +202,7 @@ export interface LinearFeature {
   scaleLevel?: 1 | 2;
   paleoOnly?: boolean;
   modernOnly?: boolean;
+  activeEras?: EraId[];
   widthKm: number;
   barrierStrength: number;
   points: [number, number][]; // [lon, lat]
@@ -253,6 +269,7 @@ export interface TerritoryAdjacency {
   borderType: BorderType;
   passableWithoutChokepoint: boolean;
   linkedRouteId?: string;
+  viaChokepointId?: string;
   linkedWaterRouteId?: string;
 }
 

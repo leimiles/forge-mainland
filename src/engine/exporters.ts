@@ -2,6 +2,7 @@ import {
   FACTION_LIFESPAN_NOTES,
   GEO_REGION_DETAILS,
   getFactionEraProfile,
+  HISTORICAL_AND_GEO_SOURCES,
 } from '../data/factionEraProfiles';
 import {
   CHINA_BOUNDS,
@@ -35,7 +36,7 @@ import {
   VoronoiConfig,
   VoronoiResult,
 } from '../types/mapTypes';
-import { sampleElevationAt } from './demGenerator';
+import { gridToLonLat, sampleElevationAt } from './demGenerator';
 import {
   computeAllRoutePaths,
   computeMarshHydrologyMetrics,
@@ -47,6 +48,7 @@ import {
   evaluateLandTraversalCost,
   getFordsLockingWaterway,
   getLockedWaterwaysForFord,
+  getWaterbodyKindAtLonLat,
   sampleHDTraversalCostAt,
 } from './voronoiEngine';
 
@@ -115,10 +117,15 @@ function computeRouteSegmentCosts(
   return { segmentCosts, avgSegmentCost };
 }
 
-function getActiveNaturalFeatures(usePaleoGeography: boolean) {
+function isRouteActiveInEra(route: RouteEdge, era: EraId): boolean {
+  return !route.activeEras || route.activeEras.includes(era);
+}
+
+function getActiveNaturalFeatures(usePaleoGeography: boolean, era?: EraId) {
   const rivers = RIVERS.filter((r) => {
     if (r.paleoOnly && !usePaleoGeography) return false;
     if (r.modernOnly && usePaleoGeography) return false;
+    if (era && r.activeEras && !r.activeEras.includes(era)) return false;
     return true;
   });
   const marshes = MARSH_ZONES.filter((m) => !m.paleoOnly || usePaleoGeography);
@@ -194,12 +201,21 @@ export interface EraFactionAggregate {
 export function buildGeoRegionAggregates(
   settlements: Settlement[],
   routes: RouteEdge[],
-  voronoi: VoronoiResult
+  voronoi: VoronoiResult,
+  chokepoints?: Chokepoint[]
 ): GeoRegionAggregate[] {
   const regionIds = Object.keys(GEO_REGIONS) as GeoRegionId[];
   const settlementRegionMap = new Map<string, GeoRegionId>();
+  const nodeRegionMap = new Map<string, GeoRegionId>();
   for (const s of settlements) {
-    settlementRegionMap.set(s.id, getSettlementGeoRegionId(s));
+    const rid = getSettlementGeoRegionId(s);
+    settlementRegionMap.set(s.id, rid);
+    nodeRegionMap.set(s.id, rid);
+  }
+  if (chokepoints) {
+    for (const c of chokepoints) {
+      nodeRegionMap.set(c.id, inferGeoRegionFromLonLat(c.lon, c.lat));
+    }
   }
 
   return regionIds.map((regionId) => {
@@ -246,8 +262,8 @@ export function buildGeoRegionAggregates(
     const crossRoutes: string[] = [];
 
     for (const r of routes) {
-      const rf = settlementRegionMap.get(r.from);
-      const rt = settlementRegionMap.get(r.to);
+      const rf = nodeRegionMap.get(r.from);
+      const rt = nodeRegionMap.get(r.to);
       if (!rf || !rt) continue;
       if (rf === regionId && rt === regionId) {
         internalRoutes.push(r.id);
@@ -398,10 +414,14 @@ export function buildMasterGeoJSON(
   config: VoronoiConfig,
   precomputedRoutePaths?: Record<string, [number, number][]>
 ) {
+  const activeRoutes = routes.filter((r) => isRouteActiveInEra(r, era));
   const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const chokepointsById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
-  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
-  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(
+    config.usePaleoGeography,
+    era
+  );
+  const geoRegions = buildGeoRegionAggregates(settlements, activeRoutes, voronoi, chokepoints);
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   const settlementFeatures = settlements.map((s) => {
@@ -436,7 +456,7 @@ export function buildMasterGeoJSON(
   });
 
   const allRoutePaths =
-    precomputedRoutePaths ?? computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
+    precomputedRoutePaths ?? computeAllRoutePaths(activeRoutes, settlements, chokepoints, dem, config);
 
   const chokepointFeatures = chokepoints.map((c) => {
     const elev = sampleElevationAt(dem, c.lon, c.lat);
@@ -444,7 +464,7 @@ export function buildMasterGeoJSON(
     const cpFactionId = getChokepointFaction(c, era);
     const cpFactionName = cpFactionId === 'neutral' ? '中立 / 无主' : FACTIONS[cpFactionId].name;
     const lockedWaterwayIds = isFord
-      ? getLockedWaterwaysForFord(c, routes, allRoutePaths).map((r) => r.id)
+      ? getLockedWaterwaysForFord(c, activeRoutes, allRoutePaths).map((r) => r.id)
       : [];
     return {
       type: 'Feature',
@@ -468,6 +488,9 @@ export function buildMasterGeoJSON(
           zhanguo_qixiong: 'neutral',
         },
         controls_route_id: isFord ? null : c.controlsRouteId || null,
+        connected_route_ids: activeRoutes
+          .filter((r) => r.from === c.id || r.to === c.id)
+          .map((r) => r.id),
         locked_waterways: lockedWaterwayIds,
         game_pos: toGamePos(c.lon, c.lat),
         note: c.note || '',
@@ -475,12 +498,26 @@ export function buildMasterGeoJSON(
     };
   });
 
-  const routeFeatures = routes
-    .filter((r) => settlementsById[r.from] && settlementsById[r.to])
+  const resolveNodeKind = (id: string): 'settlement' | 'mountain_pass' | 'river_ford' =>
+    settlementsById[id] ? 'settlement' : chokepointsById[id].kind;
+
+  const routeFeatures = activeRoutes
+    .filter(
+      (r) =>
+        (Boolean(settlementsById[r.from]) || Boolean(chokepointsById[r.from])) &&
+        (Boolean(settlementsById[r.to]) || Boolean(chokepointsById[r.to]))
+    )
     .map((r) => {
       const pathCoords =
         allRoutePaths[r.id] || computeRoutePath(r, settlementsById, chokepointsById, dem, config);
-      const metrics = computeRouteMetrics(r, settlementsById, dem, config, pathCoords);
+      const metrics = computeRouteMetrics(
+        r,
+        settlementsById,
+        dem,
+        config,
+        pathCoords,
+        chokepointsById
+      );
       const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
       const viaChokepoints =
         r.routeType === 'river_way'
@@ -497,12 +534,15 @@ export function buildMasterGeoJSON(
         properties: {
           feature_type: 'route',
           scale_level: r.scaleLevel ?? 1,
-          name: getRouteDisplayName(r, settlementsById, era),
+          name: getRouteDisplayName(r, settlementsById, era, chokepointsById),
           name_source: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
           to: r.to,
+          from_node_type: resolveNodeKind(r.from),
+          to_node_type: resolveNodeKind(r.to),
           route_type: r.routeType,
+          active_eras: r.activeEras ?? null,
           via_chokepoints: viaChokepoints,
           distance_km: metrics.distanceKm,
           traversal_index: metrics.traversalIndex,
@@ -560,6 +600,7 @@ export function buildMasterGeoJSON(
           border_type: adj.borderType,
           passable_directly: adj.passableWithoutChokepoint,
           linked_route_id: adj.linkedRouteId || null,
+          via_chokepoint_id: adj.viaChokepointId || null,
           linked_water_route_id: adj.linkedWaterRouteId || null,
         })),
       },
@@ -574,7 +615,7 @@ export function buildMasterGeoJSON(
       voronoi,
       settlements,
       chokepoints,
-      routes,
+      activeRoutes,
       allRoutePaths
     );
     return {
@@ -591,12 +632,17 @@ export function buildMasterGeoJSON(
         river_tier_label: RIVER_TIER_LABELS[hydro.riverTier],
         basin: hydro.basin,
         basin_label: RIVER_BASIN_LABELS[hydro.basin],
+        active_eras: rv.activeEras ?? null,
         length_km: hm.lengthKm,
         high_elev_m: hm.highElevM,
         low_elev_m: hm.lowElevM,
         elevation_drop_m: hm.elevationDropM,
         avg_gradient_m_per_km: hm.avgGradientMPerKm,
         max_gradient_m_per_km: hm.maxGradientMPerKm,
+        estimated_width_min_m: hm.minWidthM,
+        estimated_width_max_m: hm.maxWidthM,
+        wide_channel_km: hm.wideKm,
+        suitable_ford_km: hm.suitableFordKm,
         slope_breakdown: hm.slopeBreakdown,
         reaches: hm.reaches.map((rc) => ({
           index: rc.index,
@@ -678,7 +724,7 @@ export function buildMasterGeoJSON(
     type: 'FeatureCollection',
     metadata: {
       project: 'Spring_Autumn_Warring_States_SLG',
-      schema_version: '2.1',
+      schema_version: '2.2',
       era_id: era,
       era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
       era_summary: ERA_METADATA[era].summary,
@@ -699,6 +745,14 @@ export function buildMasterGeoJSON(
         alpine_wasteland_excl_m: 2800,
         area_projection: 'cosine_latitude_geodesic',
       },
+      routing_rules: {
+        unified_node_types: ['settlement', 'mountain_pass', 'river_ford'],
+        wide_river_ford_threshold_m: 180,
+        open_lake_land_passable: false,
+        marsh_land_barrier: 'high_impedance',
+        era_scoped_canals: true,
+      },
+      data_sources_and_methodology: HISTORICAL_AND_GEO_SOURCES,
       voronoi_config: config,
       factions: eraFactions,
       geo_regions: geoRegions,
@@ -856,44 +910,7 @@ export function buildGeoRegionGeoJSON(
       regionSettlementIds.has(String(f.properties.settlement_id))
   );
 
-  // Collect regional internal routes + cross-region gateway routes (tagged with region_relation)
-  const includedRouteIds = new Set<string>();
-  const routeReferencedChokepointIds = new Set<string>();
-  let internalRouteCount = 0;
-  let crossRegionRouteCount = 0;
-
-  const routeFeatures = master.features
-    .filter((f) => {
-      if (f.properties.feature_type !== 'route') return false;
-      const p = f.properties as { from: string; to: string };
-      return regionSettlementIds.has(p.from) || regionSettlementIds.has(p.to);
-    })
-    .map((f) => {
-      const p = f.properties as {
-        from: string;
-        to: string;
-        via_chokepoints?: string[];
-      };
-      const fromIn = regionSettlementIds.has(p.from);
-      const toIn = regionSettlementIds.has(p.to);
-      const relation = fromIn && toIn ? 'internal' : 'cross_region';
-      if (relation === 'internal') internalRouteCount++;
-      else crossRegionRouteCount++;
-      includedRouteIds.add(String(f.id));
-      if (Array.isArray(p.via_chokepoints)) {
-        for (const cid of p.via_chokepoints) routeReferencedChokepointIds.add(cid);
-      }
-      return {
-        ...f,
-        properties: {
-          ...f.properties,
-          region_relation: relation,
-          external_endpoint_id: relation === 'cross_region' ? (fromIn ? p.to : p.from) : null,
-        },
-      };
-    });
-
-  // Collect chokepoints belonging to this region (by Voronoi cell / inferred region) OR locking any regional/gateway route
+  // Determine which chokepoints spatially belong to this region (by Voronoi cell / inferred region)
   const isChokepointInRegion = (lon: number, lat: number): boolean => {
     const gx = Math.max(
       0,
@@ -920,6 +937,52 @@ export function buildGeoRegionGeoJSON(
     return inferGeoRegionFromLonLat(lon, lat) === regionId;
   };
 
+  const regionNodeIds = new Set<string>(regionSettlementIds);
+  for (const c of chokepoints) {
+    if (isChokepointInRegion(c.lon, c.lat)) {
+      regionNodeIds.add(c.id);
+    }
+  }
+
+  // Collect regional internal routes + cross-region gateway routes (tagged with region_relation)
+  const includedRouteIds = new Set<string>();
+  const routeReferencedChokepointIds = new Set<string>();
+  let internalRouteCount = 0;
+  let crossRegionRouteCount = 0;
+
+  const routeFeatures = master.features
+    .filter((f) => {
+      if (f.properties.feature_type !== 'route') return false;
+      const p = f.properties as { from: string; to: string };
+      return regionNodeIds.has(p.from) || regionNodeIds.has(p.to);
+    })
+    .map((f) => {
+      const p = f.properties as {
+        from: string;
+        to: string;
+        via_chokepoints?: string[];
+      };
+      const fromIn = regionNodeIds.has(p.from);
+      const toIn = regionNodeIds.has(p.to);
+      const relation = fromIn && toIn ? 'internal' : 'cross_region';
+      if (relation === 'internal') internalRouteCount++;
+      else crossRegionRouteCount++;
+      includedRouteIds.add(String(f.id));
+      routeReferencedChokepointIds.add(p.from);
+      routeReferencedChokepointIds.add(p.to);
+      if (Array.isArray(p.via_chokepoints)) {
+        for (const cid of p.via_chokepoints) routeReferencedChokepointIds.add(cid);
+      }
+      return {
+        ...f,
+        properties: {
+          ...f.properties,
+          region_relation: relation,
+          external_endpoint_id: relation === 'cross_region' ? (fromIn ? p.to : p.from) : null,
+        },
+      };
+    });
+
   const chokepointFeatures = master.features.filter((f) => {
     if (f.properties.feature_type !== 'chokepoint') return false;
     const id = String(f.id);
@@ -927,13 +990,12 @@ export function buildGeoRegionGeoJSON(
       controls_route_id?: string | null;
       locked_waterways?: string[];
     };
-    if (routeReferencedChokepointIds.has(id)) return true;
+    if (regionNodeIds.has(id) || routeReferencedChokepointIds.has(id)) return true;
     if (p.controls_route_id && includedRouteIds.has(p.controls_route_id)) return true;
     if (Array.isArray(p.locked_waterways) && p.locked_waterways.some((rid) => includedRouteIds.has(rid))) {
       return true;
     }
-    const coords = (f.geometry as { coordinates: number[] }).coordinates;
-    return isChokepointInRegion(coords[0], coords[1]);
+    return false;
   });
 
   // Build an exact regional pixel mask from Voronoi territories (dilated by 2 cells so border rivers/ridges stay included)
@@ -1111,21 +1173,32 @@ export function buildParadoxFormat(
     );
   });
 
+  const activeRoutes = routes.filter((r) => isRouteActiveInEra(r, era));
   const resolvedRoutePaths =
     precomputedRoutePaths ??
-    (dem && config ? computeAllRoutePaths(routes, settlements, chokepoints, dem, config) : undefined);
+    (dem && config ? computeAllRoutePaths(activeRoutes, settlements, chokepoints, dem, config) : undefined);
   const cpById = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
   const adjLines = ['From;To;Type;Channel;RouteName;NameSource;ScaleLevel;Through;start_x;start_y;stop_x;stop_y;Comment'];
-  for (const r of routes) {
+  for (const r of activeRoutes) {
     const fromPid = idToNum.get(r.from);
     const toPid = idToNum.get(r.to);
-    if (!fromPid || !toPid) continue;
+    const fromValid = Boolean(fromPid || cpById[r.from]);
+    const toValid = Boolean(toPid || cpById[r.to]);
+    if (!fromValid || !toValid) continue;
+    const fromToken = fromPid ? String(fromPid) : r.from;
+    const toToken = toPid ? String(toPid) : r.to;
     const isWater = r.routeType === 'river_way';
+    const endpointCps = [cpById[r.from], cpById[r.to]].filter((cp): cp is Chokepoint => Boolean(cp));
     const lockingCps = isWater
       ? resolvedRoutePaths
         ? getFordsLockingWaterway(r.id, chokepoints, resolvedRoutePaths)
         : []
-      : r.chokepointIds.map((cpId) => cpById[cpId]).filter((cp): cp is Chokepoint => Boolean(cp));
+      : [
+          ...endpointCps,
+          ...r.chokepointIds
+            .map((cpId) => cpById[cpId])
+            .filter((cp): cp is Chokepoint => Boolean(cp) && cp.id !== r.from && cp.id !== r.to),
+        ];
     const channel = isWater ? 'waterway' : 'land';
     const type = isWater
       ? 'navigable_waterway'
@@ -1134,7 +1207,7 @@ export function buildParadoxFormat(
         : r.routeType === 'mountain_trail'
           ? 'mountain_corridor'
           : 'land_corridor';
-    const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById, era));
+    const displayName = sanitizeCsvField(getRouteDisplayName(r, settlementsById, era, cpById));
     const nameSource = r.nameSource || 'geographic';
     const throughVal = lockingCps.length > 0 ? lockingCps.map((cp) => cp.id).join('|') : '-1';
     const cpNames = lockingCps.map((cp) => cp.name).join('、');
@@ -1142,7 +1215,7 @@ export function buildParadoxFormat(
       cpNames ? `${cpNames} | ${r.note || r.routeType}` : r.note || r.routeType
     );
     adjLines.push(
-      `${fromPid};${toPid};${type};${channel};${displayName};${nameSource};${r.scaleLevel ?? 1};${throughVal};-1;-1;-1;-1;${comment}`
+      `${fromToken};${toToken};${type};${channel};${displayName};${nameSource};${r.scaleLevel ?? 1};${throughVal};-1;-1;-1;-1;${comment}`
     );
   }
 
@@ -1167,12 +1240,16 @@ export function buildEngineRuntimeJSON(
   config: VoronoiConfig,
   precomputedRoutePaths?: Record<string, [number, number][]>
 ) {
+  const activeRoutes = routes.filter((r) => isRouteActiveInEra(r, era));
   const sMap = Object.fromEntries(settlements.map((s) => [s.id, s]));
   const cpMap = Object.fromEntries(chokepoints.map((c) => [c.id, c]));
   const graphRoutePaths =
-    precomputedRoutePaths ?? computeAllRoutePaths(routes, settlements, chokepoints, dem, config);
-  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(config.usePaleoGeography);
-  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+    precomputedRoutePaths ?? computeAllRoutePaths(activeRoutes, settlements, chokepoints, dem, config);
+  const { rivers, marshes, mountainRidges } = getActiveNaturalFeatures(
+    config.usePaleoGeography,
+    era
+  );
+  const geoRegions = buildGeoRegionAggregates(settlements, activeRoutes, voronoi, chokepoints);
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   return {
@@ -1180,6 +1257,7 @@ export function buildEngineRuntimeJSON(
     era,
     eraLabel: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
     eraSummary: ERA_METADATA[era].summary,
+    dataSources: HISTORICAL_AND_GEO_SOURCES,
     coordinateSystem: {
       width: 1000,
       height: 800,
@@ -1252,6 +1330,7 @@ export function buildEngineRuntimeJSON(
           borderType: adj.borderType,
           passableDirectly: adj.passableWithoutChokepoint,
           landRouteId: adj.linkedRouteId || null,
+          viaChokepointId: adj.viaChokepointId || null,
           waterRouteId: adj.linkedWaterRouteId || null,
         })),
       };
@@ -1274,17 +1353,20 @@ export function buildEngineRuntimeJSON(
         pos: toGamePos(c.lon, c.lat),
         elevM: sampleElevationAt(dem, c.lon, c.lat),
         locksEdge: isFord ? null : c.controlsRouteId || null,
+        connectedEdgeIds: activeRoutes
+          .filter((r) => r.from === c.id || r.to === c.id)
+          .map((r) => r.id),
         locksWaterways: isFord
-          ? getLockedWaterwaysForFord(c, routes, graphRoutePaths).map((r) => r.id)
+          ? getLockedWaterwaysForFord(c, activeRoutes, graphRoutePaths).map((r) => r.id)
           : [],
       };
     }),
-    edges: routes
-      .filter((r) => sMap[r.from] && sMap[r.to])
+    edges: activeRoutes
+      .filter((r) => (Boolean(sMap[r.from]) || Boolean(cpMap[r.from])) && (Boolean(sMap[r.to]) || Boolean(cpMap[r.to])))
       .map((r) => {
         const pathCoords =
           graphRoutePaths[r.id] || computeRoutePath(r, sMap, cpMap, dem, config);
-        const m = computeRouteMetrics(r, sMap, dem, config, pathCoords);
+        const m = computeRouteMetrics(r, sMap, dem, config, pathCoords, cpMap);
         const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
         const edgeChokepoints =
           r.routeType === 'river_way'
@@ -1293,12 +1375,15 @@ export function buildEngineRuntimeJSON(
         return {
           id: r.id,
           scaleLevel: r.scaleLevel ?? 1,
-          name: getRouteDisplayName(r, sMap, era),
+          name: getRouteDisplayName(r, sMap, era, cpMap),
           nameSource: r.nameSource || 'geographic',
           channel: r.routeType === 'river_way' ? 'waterway' : 'land',
           from: r.from,
           to: r.to,
+          fromNodeType: sMap[r.from] ? 'settlement' : cpMap[r.from].kind,
+          toNodeType: sMap[r.to] ? 'settlement' : cpMap[r.to].kind,
           kind: r.routeType,
+          activeEras: r.activeEras ?? null,
           distKm: m.distanceKm,
           traversalIndex: m.traversalIndex,
           effectiveCostKm: m.effectiveCostKm,
@@ -1319,7 +1404,7 @@ export function buildEngineRuntimeJSON(
           voronoi,
           settlements,
           chokepoints,
-          routes,
+          activeRoutes,
           graphRoutePaths
         );
         return {
@@ -1333,6 +1418,10 @@ export function buildEngineRuntimeJSON(
           elevationDropM: hm.elevationDropM,
           avgGradientMPerKm: hm.avgGradientMPerKm,
           maxGradientMPerKm: hm.maxGradientMPerKm,
+          minWidthM: hm.minWidthM,
+          maxWidthM: hm.maxWidthM,
+          wideKm: hm.wideKm,
+          suitableFordKm: hm.suitableFordKm,
           slopeBreakdown: hm.slopeBreakdown,
           reaches: hm.reaches.map((rc) => ({
             index: rc.index,
@@ -1393,11 +1482,13 @@ export function buildGeoRegionRasterManifest(
   dem: DEMGrid,
   voronoi: VoronoiResult,
   era: EraId,
-  config: VoronoiConfig
+  config: VoronoiConfig,
+  chokepoints?: Chokepoint[]
 ) {
+  const activeRoutes = routes.filter((r) => isRouteActiveInEra(r, era));
   const hdW = dem.hdVisual?.width ?? dem.width;
   const hdH = dem.hdVisual?.height ?? dem.height;
-  const geoRegions = buildGeoRegionAggregates(settlements, routes, voronoi);
+  const geoRegions = buildGeoRegionAggregates(settlements, activeRoutes, voronoi, chokepoints);
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   return {
@@ -1405,6 +1496,7 @@ export function buildGeoRegionRasterManifest(
     era_id: era,
     era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
     era_summary: ERA_METADATA[era].summary,
+    data_sources_and_methodology: HISTORICAL_AND_GEO_SOURCES,
     bounds: CHINA_BOUNDS,
     crs: 'EPSG:4326',
     voronoi_config: config,
@@ -1523,7 +1615,20 @@ export function renderCostHeatmapDataUrl(dem: DEMGrid, config: VoronoiConfig): s
     let g: number;
     let b: number;
 
-    if (isRiver[i]) {
+    const px = i % width;
+    const py = (i - px) / width;
+    const [lon, lat] = gridToLonLat(px, py, width, height, dem.bounds);
+    const wb = getWaterbodyKindAtLonLat(lon, lat, config.usePaleoGeography);
+
+    if (wb === 'lake') {
+      r = 24;
+      g = 104;
+      b = 178;
+    } else if (wb === 'marsh') {
+      r = 46;
+      g = 136;
+      b = 148;
+    } else if (isRiver[i]) {
       r = 34;
       g = 128;
       b = 198;
@@ -1574,13 +1679,22 @@ export function renderCostFieldGrayscaleDataUrl(dem: DEMGrid, config: VoronoiCon
       data[p + 3] = 255;
       continue;
     }
+    const px = i % width;
+    const py = (i - px) / width;
+    const [lon, lat] = gridToLonLat(px, py, width, height, dem.bounds);
+    const wb = getWaterbodyKindAtLonLat(lon, lat, config.usePaleoGeography);
+
     let cost = evaluateLandTraversalCost(
       elevation[i],
       slope[i],
       isMountainBarrier[i] / 255,
       config
     );
-    if (isRiver[i]) {
+    if (wb === 'lake') {
+      cost = 8.0;
+    } else if (wb === 'marsh') {
+      cost = Math.max(cost, 6.2);
+    } else if (isRiver[i]) {
       cost += config.riverPenalty * 0.45;
     }
     const norm = Math.max(0, Math.min(1, (cost - 1.0) / 7.0));

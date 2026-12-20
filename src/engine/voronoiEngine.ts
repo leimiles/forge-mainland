@@ -12,7 +12,8 @@ import {
   VoronoiConfig,
   VoronoiResult,
 } from '../types/mapTypes';
-import { getActiveRivers, gridToLonLat, lonLatToGrid } from './demGenerator';
+import { getRiverHydrology, MARSH_ZONES } from '../data/warringStatesData';
+import { getActiveRivers, gridToLonLat, lonLatToGrid, sampleElevationAt } from './demGenerator';
 
 // Fast typed binary min-heap for multi-source Dijkstra on 45k grid cells
 class MinHeap {
@@ -333,7 +334,10 @@ export function sampleHDTraversalCostAt(
       config
     );
     if (includeRiver && river) {
-      cost += config.riverPenalty * riverScale;
+      const wb = getWaterbodyKindAtLonLat(lon, lat, config.usePaleoGeography);
+      if (wb === 'lake') cost = Math.max(cost + 5.8, 7.5);
+      else if (wb === 'marsh') cost += Math.max(3.6, config.riverPenalty * 1.15);
+      else cost += config.riverPenalty * riverScale;
     }
     return { cost, isLand: true, isRiver: river, elev };
   }
@@ -353,7 +357,10 @@ export function sampleHDTraversalCostAt(
     config
   );
   if (includeRiver && river) {
-    cost += config.riverPenalty * riverScale;
+    const wb = getWaterbodyKindAtLonLat(lon, lat, config.usePaleoGeography);
+    if (wb === 'lake') cost = Math.max(cost + 5.8, 7.5);
+    else if (wb === 'marsh') cost += Math.max(3.6, config.riverPenalty * 1.15);
+    else cost += config.riverPenalty * riverScale;
   }
   return { cost, isLand: true, isRiver: river, elev };
 }
@@ -514,6 +521,130 @@ function getRiverCenterDistField(dem: DEMGrid, usePaleoGeography: boolean): Floa
   return distField;
 }
 
+// Precomputed bounding boxes for fast waterbody (lake vs marsh) lookups
+interface WaterbodyBBox {
+  kind: 'lake' | 'marsh';
+  paleoOnly: boolean;
+  polygon: [number, number][];
+  minLon: number;
+  maxLon: number;
+  minLat: number;
+  maxLat: number;
+}
+
+const WATERBODY_BBOXES: WaterbodyBBox[] = MARSH_ZONES.map((m) => {
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [lo, la] of m.polygon) {
+    if (lo < minLon) minLon = lo;
+    if (lo > maxLon) maxLon = lo;
+    if (la < minLat) minLat = la;
+    if (la > maxLat) maxLat = la;
+  }
+  return {
+    kind: m.kind,
+    paleoOnly: m.paleoOnly,
+    polygon: m.polygon,
+    minLon,
+    maxLon,
+    minLat,
+    maxLat,
+  };
+});
+
+export function getWaterbodyKindAtLonLat(
+  lon: number,
+  lat: number,
+  usePaleoGeography: boolean
+): 'lake' | 'marsh' | null {
+  let foundMarsh = false;
+  for (let i = 0; i < WATERBODY_BBOXES.length; i++) {
+    const wb = WATERBODY_BBOXES[i];
+    if (wb.paleoOnly && !usePaleoGeography) continue;
+    if (lon < wb.minLon || lon > wb.maxLon || lat < wb.minLat || lat > wb.maxLat) continue;
+    if (pointInLonLatPolygon(lon, lat, wb.polygon)) {
+      if (wb.kind === 'lake') return 'lake';
+      foundMarsh = true;
+    }
+  }
+  return foundMarsh ? 'marsh' : null;
+}
+
+// Cached per-DEM waterbody barrier grid for land A* routing:
+// 0 = normal land/river, 1 = marsh interior, 2 = open lake interior,
+// 3 = 1-cell lake shoreline margin, 4 = 1-cell marsh perimeter margin.
+const waterbodyKindCache = new WeakMap<DEMGrid, { paleo: Uint8Array | null; modern: Uint8Array | null }>();
+
+function getWaterbodyKindField(dem: DEMGrid, usePaleoGeography: boolean): Uint8Array {
+  let entry = waterbodyKindCache.get(dem);
+  if (!entry) {
+    entry = { paleo: null, modern: null };
+    waterbodyKindCache.set(dem, entry);
+  }
+  const existing = usePaleoGeography ? entry.paleo : entry.modern;
+  if (existing) return existing;
+
+  const { width, height, bounds } = dem;
+  const field = new Uint8Array(width * height);
+
+  for (let i = 0; i < WATERBODY_BBOXES.length; i++) {
+    const wb = WATERBODY_BBOXES[i];
+    if (wb.paleoOnly && !usePaleoGeography) continue;
+    const [gx0, gy1] = lonLatToGrid(wb.minLon, wb.minLat, width, height, bounds);
+    const [gx1, gy0] = lonLatToGrid(wb.maxLon, wb.maxLat, width, height, bounds);
+    const minX = Math.max(0, Math.floor(Math.min(gx0, gx1)) - 1);
+    const maxX = Math.min(width - 1, Math.ceil(Math.max(gx0, gx1)) + 1);
+    const minY = Math.max(0, Math.floor(Math.min(gy0, gy1)) - 1);
+    const maxY = Math.min(height - 1, Math.ceil(Math.max(gy0, gy1)) + 1);
+    const code = wb.kind === 'lake' ? 2 : 1;
+
+    for (let py = minY; py <= maxY; py++) {
+      const row = py * width;
+      for (let px = minX; px <= maxX; px++) {
+        const [lon, lat] = gridToLonLat(px, py, width, height, bounds);
+        if (pointInLonLatPolygon(lon, lat, wb.polygon)) {
+          if (code > field[row + px]) {
+            field[row + px] = code;
+          }
+        }
+      }
+    }
+  }
+
+  // Dilate 1-cell shoreline rim around lakes (code=3) and marshes (code=4) so land routes
+  // hug dry outer shorelines cleanly without Chaikin smoothing slicing across coves/wetlands.
+  for (let py = 0; py < height; py++) {
+    const row = py * width;
+    for (let px = 0; px < width; px++) {
+      const idx = row + px;
+      if (field[idx] !== 0) continue;
+      let nearLake = false;
+      let nearMarsh = false;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= height) continue;
+        const nRow = ny * width;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = px + dx;
+          if (nx < 0 || nx >= width) continue;
+          const v = field[nRow + nx];
+          if (v === 2) nearLake = true;
+          else if (v === 1) nearMarsh = true;
+        }
+      }
+      if (nearLake) field[idx] = 3;
+      else if (nearMarsh) field[idx] = 4;
+    }
+  }
+
+  if (usePaleoGeography) entry.paleo = field;
+  else entry.modern = field;
+  return field;
+}
+
 // Reusable generation-stamped scratch pool for A* routing (eliminates ~110MB/call TypedArray churn!)
 interface AStarScratch {
   total: number;
@@ -591,6 +722,8 @@ function findTerrainSegmentPixels(
   const { width, height, isLand, elevation, slope, isRiver, isMountainBarrier } = dem;
   const total = width * height;
   const riverCenterDist = getRiverCenterDistField(dem, config.usePaleoGeography);
+  const waterbodyKind =
+    routeType === 'river_way' ? null : getWaterbodyKindField(dem, config.usePaleoGeography);
 
   const [gx0, gy0] = lonLatToGrid(fromLon, fromLat, width, height, dem.bounds);
   const [gx1, gy1] = lonLatToGrid(toLon, toLat, width, height, dem.bounds);
@@ -625,6 +758,28 @@ function findTerrainSegmentPixels(
       return 2.4 + s * 9.5 + m * m * 18.0 + elevPen;
     }
 
+    // Open lakes (太湖/洞庭/彭蠡/巢湖/鉴湖) are impassable to land roads (forces shoreline detour);
+    // Ancient marshes (云梦泽/大野泽/大陆泽/荥泽) impose severe muddy-bog impedance (forces dry-rim routing).
+    const wb = waterbodyKind ? waterbodyKind[idx] : 0;
+    if (wb === 2) {
+      return 95.0;
+    }
+
+    const waterbodyPen =
+      wb === 1
+        ? routeType === 'official_road'
+          ? 38.0
+          : 22.0
+        : wb === 3
+          ? routeType === 'official_road'
+            ? 3.8
+            : 2.4
+          : wb === 4
+            ? routeType === 'official_road'
+              ? 2.2
+              : 1.2
+            : 0;
+
     // Meaningful river-crossing barrier on the centerline so land roads hug ONE riverbank
     // cleanly instead of hopping back-and-forth across meanders/valleys (zero land×water braiding),
     // while still permitting a single clean crossing whenever endpoints lie on opposite banks.
@@ -637,7 +792,7 @@ function findTerrainSegmentPixels(
           ? routeType === 'official_road'
             ? 2.6
             : 1.7
-          : isRiver[idx]
+          : isRiver[idx] && wb === 0
             ? 2.6
             : 0;
 
@@ -649,14 +804,16 @@ function findTerrainSegmentPixels(
         s * (3.5 + config.slopeWeight * 0.65) +
         m * m * (4.5 + config.mountainPenalty * 0.9) +
         elevPen +
-        riverCrossingPen;
+        riverCrossingPen +
+        waterbodyPen;
     } else {
       base =
         1.0 +
         s * (4.5 + config.slopeWeight * 0.85) +
         m * m * (6.5 + config.mountainPenalty * 1.15) +
         elevPen +
-        riverCrossingPen;
+        riverCrossingPen +
+        waterbodyPen;
     }
 
     // Softly repel subsequent chokepoint segments from retracing earlier segments (prevents U-turn loops)
@@ -685,7 +842,7 @@ function findTerrainSegmentPixels(
 
   let reached = false;
   let expansions = 0;
-  const maxExpansions = 18000;
+  const maxExpansions = 26000;
 
   while (heap.size > 0 && expansions < maxExpansions) {
     const cur = heap.popVal();
@@ -814,7 +971,9 @@ function simplifyAndSmoothCoords(
   isWaterway: boolean,
   pinnedWaypoints: [number, number][]
 ): [number, number][] {
-  if (coords.length <= 2) return coords;
+  if (coords.length <= 2) {
+    return coords.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]);
+  }
 
   // Direction-symmetric collinear compression: forward & reverse paths along any shared valley/river
   // yield bit-for-bit identical vertices, eliminating phase-mismatch braiding between adjacent routes!
@@ -909,14 +1068,15 @@ export function computeRoutePath(
   dem: DEMGrid,
   config: VoronoiConfig
 ): [number, number][] {
-  const a = settlementsById[route.from];
-  const b = settlementsById[route.to];
+  const a = settlementsById[route.from] ?? chokepointsById[route.from];
+  const b = settlementsById[route.to] ?? chokepointsById[route.to];
   if (!a || !b) return [];
 
   const midPasses: [number, number][] = [];
   if (route.routeType !== 'river_way') {
     const validPasses: Chokepoint[] = [];
     for (const cid of route.chokepointIds) {
+      if (cid === route.from || cid === route.to) continue;
       const cp = chokepointsById[cid];
       if (cp && cp.kind !== 'river_ford') validPasses.push(cp);
     }
@@ -956,16 +1116,17 @@ export function computeRoutePath(
       visitedCorridor && i > 0 ? { visitedCorridor } : undefined
     );
 
-    const segCoords: [number, number][] = segPixels
-      ? segPixels.map((idx) => {
-          const tx = idx % width;
-          const ty = (idx - tx) / width;
-          return gridToLonLat(tx, ty, width, height, dem.bounds);
-        })
-      : [
-          [w0Lon, w0Lat],
-          [w1Lon, w1Lat],
-        ];
+    const segCoords: [number, number][] =
+      segPixels && segPixels.length >= 2
+        ? segPixels.map((idx) => {
+            const tx = idx % width;
+            const ty = (idx - tx) / width;
+            return gridToLonLat(tx, ty, width, height, dem.bounds);
+          })
+        : [
+            [w0Lon, w0Lat],
+            [w1Lon, w1Lat],
+          ];
     segCoords[0] = [w0Lon, w0Lat];
     segCoords[segCoords.length - 1] = [w1Lon, w1Lat];
 
@@ -1020,8 +1181,8 @@ export function computeAllRoutePaths(
   const cfgKey = `${config.usePaleoGeography ? 1 : 0}|${config.slopeWeight.toFixed(2)}|${config.mountainPenalty.toFixed(2)}|${config.riverPenalty.toFixed(2)}`;
   const result: Record<string, [number, number][]> = {};
   for (const r of routes) {
-    const a = settlementsById[r.from];
-    const b = settlementsById[r.to];
+    const a = settlementsById[r.from] ?? chokepointsById[r.from];
+    const b = settlementsById[r.to] ?? chokepointsById[r.to];
     if (!a || !b) {
       result[r.id] = [];
       continue;
@@ -1030,6 +1191,7 @@ export function computeAllRoutePaths(
     if (r.routeType !== 'river_way' && r.chokepointIds.length > 0) {
       const parts: string[] = [];
       for (const cid of r.chokepointIds) {
+        if (cid === r.from || cid === r.to) continue;
         const cp = chokepointsById[cid];
         if (cp && cp.kind !== 'river_ford') {
           parts.push(`${cp.lon.toFixed(4)},${cp.lat.toFixed(4)}`);
@@ -1287,7 +1449,8 @@ export function computeRouteMetrics(
   settlementsById: Record<string, Settlement>,
   dem: DEMGrid,
   config: VoronoiConfig,
-  pathCoords?: [number, number][]
+  pathCoords?: [number, number][],
+  chokepointsById?: Record<string, Chokepoint>
 ): {
   distanceKm: number;
   traversalIndex: number;
@@ -1298,9 +1461,10 @@ export function computeRouteMetrics(
   crossesRiver: boolean;
   difficultyBreakdown: { smooth: number; moderate: number; hard: number };
 } {
-  const a = settlementsById[route.from];
-  const b = settlementsById[route.to];
-  if (!a || !b) {
+  const a = settlementsById[route.from] ?? chokepointsById?.[route.from];
+  const b = settlementsById[route.to] ?? chokepointsById?.[route.to];
+  const hasPath = Boolean(pathCoords && pathCoords.length >= 2);
+  if ((!a || !b) && !hasPath) {
     return {
       distanceKm: 0,
       traversalIndex: 1,
@@ -1313,13 +1477,12 @@ export function computeRouteMetrics(
     };
   }
 
-  const pts: [number, number][] =
-    pathCoords && pathCoords.length >= 2
-      ? pathCoords
-      : [
-          [a.lon, a.lat],
-          [b.lon, b.lat],
-        ];
+  const pts: [number, number][] = hasPath
+    ? pathCoords!
+    : [
+        [a!.lon, a!.lat],
+        [b!.lon, b!.lat],
+      ];
 
   // Dynamic DEM-derived hydro-geomorphic evaluation for waterways
   if (route.routeType === 'river_way') {
@@ -1519,21 +1682,22 @@ export function computeRouteProfile(
   chokepointsOnRoute: Chokepoint[],
   dem: DEMGrid,
   config: VoronoiConfig,
-  pathCoords?: [number, number][]
+  pathCoords?: [number, number][],
+  chokepointsById?: Record<string, Chokepoint>
 ): RouteProfileData {
-  const a = settlementsById[route.from];
-  const b = settlementsById[route.to];
-  if (!a || !b) {
+  const a = settlementsById[route.from] ?? chokepointsById?.[route.from];
+  const b = settlementsById[route.to] ?? chokepointsById?.[route.to];
+  const hasPath = Boolean(pathCoords && pathCoords.length >= 2);
+  if ((!a || !b) && !hasPath) {
     return { totalKm: 0, minElevM: 0, maxElevM: 0, samples: [], spans: [], chokepoints: [] };
   }
 
-  const pts: [number, number][] =
-    pathCoords && pathCoords.length >= 2
-      ? pathCoords
-      : [
-          [a.lon, a.lat],
-          [b.lon, b.lat],
-        ];
+  const pts: [number, number][] = hasPath
+    ? pathCoords!
+    : [
+        [a!.lon, a!.lat],
+        [b!.lon, b!.lat],
+      ];
 
   // Build cumulative distance along polyline vertices
   const cumKm: number[] = [0];
@@ -2027,13 +2191,48 @@ export function computeVoronoiTerritories(
     }
   }
 
-  // Build dual-channel route lookups (land + waterway) for linking auto-detected adjacencies
-  const landRouteLookup = new Map<string, string>();
+  // Build dual-channel route lookups (direct 1-hop + 2-hop via pass/ford nodes) for territory adjacencies
+  const settlementIdSet = new Set(settlements.map((s) => s.id));
+  const landRouteLookup = new Map<string, { routeId: string; viaChokepointId?: string }>();
   const waterRouteLookup = new Map<string, string>();
+  const landLinksByChokepoint = new Map<string, { settlementId: string; routeId: string }[]>();
+
   for (const r of routes) {
-    const targetMap = r.routeType === 'river_way' ? waterRouteLookup : landRouteLookup;
-    targetMap.set(`${r.from}|${r.to}`, r.id);
-    targetMap.set(`${r.to}|${r.from}`, r.id);
+    if (r.routeType === 'river_way') {
+      waterRouteLookup.set(`${r.from}|${r.to}`, r.id);
+      waterRouteLookup.set(`${r.to}|${r.from}`, r.id);
+      continue;
+    }
+    const fromIsCity = settlementIdSet.has(r.from);
+    const toIsCity = settlementIdSet.has(r.to);
+    if (fromIsCity && toIsCity) {
+      landRouteLookup.set(`${r.from}|${r.to}`, { routeId: r.id });
+      landRouteLookup.set(`${r.to}|${r.from}`, { routeId: r.id });
+    } else if (fromIsCity && !toIsCity) {
+      const list = landLinksByChokepoint.get(r.to) ?? [];
+      list.push({ settlementId: r.from, routeId: r.id });
+      landLinksByChokepoint.set(r.to, list);
+    } else if (!fromIsCity && toIsCity) {
+      const list = landLinksByChokepoint.get(r.from) ?? [];
+      list.push({ settlementId: r.to, routeId: r.id });
+      landLinksByChokepoint.set(r.from, list);
+    }
+  }
+
+  for (const [cpId, links] of landLinksByChokepoint.entries()) {
+    for (let i = 0; i < links.length; i++) {
+      for (let j = i + 1; j < links.length; j++) {
+        if (links[i].settlementId === links[j].settlementId) continue;
+        const kAB = `${links[i].settlementId}|${links[j].settlementId}`;
+        const kBA = `${links[j].settlementId}|${links[i].settlementId}`;
+        if (!landRouteLookup.has(kAB)) {
+          landRouteLookup.set(kAB, { routeId: links[i].routeId, viaChokepointId: cpId });
+        }
+        if (!landRouteLookup.has(kBA)) {
+          landRouteLookup.set(kBA, { routeId: links[j].routeId, viaChokepointId: cpId });
+        }
+      }
+    }
   }
 
   const adjByIdx: TerritoryAdjacency[][] = settlements.map(() => []);
@@ -2047,7 +2246,8 @@ export function computeVoronoiTerritories(
 
     const idA = settlements[rec.a].id;
     const idB = settlements[rec.b].id;
-    const linkedRouteId = landRouteLookup.get(`${idA}|${idB}`);
+    const linkAB = landRouteLookup.get(`${idA}|${idB}`);
+    const linkBA = landRouteLookup.get(`${idB}|${idA}`);
     const linkedWaterRouteId = waterRouteLookup.get(`${idA}|${idB}`);
 
     adjByIdx[rec.a].push({
@@ -2055,7 +2255,8 @@ export function computeVoronoiTerritories(
       borderLengthPx: rec.len,
       borderType,
       passableWithoutChokepoint: borderType === 'plain',
-      linkedRouteId,
+      linkedRouteId: linkAB?.routeId,
+      viaChokepointId: linkAB?.viaChokepointId,
       linkedWaterRouteId,
     });
     adjByIdx[rec.b].push({
@@ -2063,7 +2264,8 @@ export function computeVoronoiTerritories(
       borderLengthPx: rec.len,
       borderType,
       passableWithoutChokepoint: borderType === 'plain',
-      linkedRouteId,
+      linkedRouteId: linkBA?.routeId,
+      viaChokepointId: linkBA?.viaChokepointId,
       linkedWaterRouteId,
     });
   }
@@ -2239,6 +2441,10 @@ export interface RiverHydrologyMetrics {
   reaches: RiverReachSpan[];
   fordPins: RiverFordPin[];
   slopeBreakdown: { low: number; medium: number; steep: number; extreme: number };
+  minWidthM: number;
+  maxWidthM: number;
+  wideKm: number;
+  suitableFordKm: number;
 }
 
 export interface MarshHydrologyMetrics {
@@ -2638,6 +2844,8 @@ export function computeRiverHydrologyMetrics(
     return hits >= 2;
   });
 
+  const fordProf = getCachedRiverFordProfile(river, dem, true);
+
   return {
     lengthKm: Math.round(lengthKm),
     highElevM,
@@ -2652,6 +2860,10 @@ export function computeRiverHydrologyMetrics(
     reaches,
     fordPins,
     slopeBreakdown,
+    minWidthM: fordProf.minWidthM,
+    maxWidthM: fordProf.maxWidthM,
+    wideKm: fordProf.wideKm,
+    suitableFordKm: fordProf.suitableKm,
   };
 }
 
@@ -2718,4 +2930,713 @@ export function computeMarshHydrologyMetrics(
     nearbyFords,
   };
 }
+
+export const FORD_REQUIRED_WIDTH_M = 180;
+
+export type RiverFordSuitability =
+  | 'suitable'
+  | 'too_narrow'
+  | 'steep_rapids'
+  | 'steep_gorge'
+  | 'marsh_bog';
+
+export interface RiverFordSample {
+  lon: number;
+  lat: number;
+  distKm: number;
+  progress01: number;
+  elevM: number;
+  gradientMPerKm: number;
+  estimatedWidthM: number;
+  minBankReliefM: number;
+  suitability: RiverFordSuitability;
+}
+
+export interface RiverFordProfile {
+  riverId: string;
+  riverName: string;
+  lengthKm: number;
+  minWidthM: number;
+  maxWidthM: number;
+  samples: RiverFordSample[];
+  cumKm: number[];
+  suitableRuns: [number, number][][];
+  unsuitableWideRuns: {
+    coords: [number, number][];
+    reason: Exclude<RiverFordSuitability, 'suitable' | 'too_narrow'>;
+  }[];
+  suitableKm: number;
+  wideKm: number;
+}
+
+export interface RiverFordPointEvaluation {
+  river: LinearFeature;
+  distToRiverKm: number;
+  snappedLon: number;
+  snappedLat: number;
+  estimatedWidthM: number;
+  gradientMPerKm: number;
+  minBankReliefM: number;
+  suitability: RiverFordSuitability;
+  reasonText: string;
+}
+
+export interface BlockingRiverCrossing {
+  river: LinearFeature;
+  crossingLon: number;
+  crossingLat: number;
+  estimatedWidthM: number;
+}
+
+export interface MajorRiverCrossingCheck {
+  blocked: boolean;
+  blockingRivers: LinearFeature[];
+  blockingCrossings: BlockingRiverCrossing[];
+  suggestedFords: Chokepoint[];
+  candidatePath: [number, number][];
+}
+
+function pointInLonLatPolygon(lon: number, lat: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect = yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Estimates local river channel width (meters) along its downstream course (progress01: 0=source -> 1=mouth).
+ * Width grows naturally with basin accumulation from upper headwaters to lower trunk, with slight
+ * hydraulic narrowing in steep bedrock canyons.
+ */
+export function estimateLocalRiverWidthM(
+  river: LinearFeature,
+  progress01: number,
+  gradientMPerKm: number
+): number {
+  const hydro = getRiverHydrology(river);
+  const p = Math.max(0, Math.min(1, progress01));
+  let baseWidth = 60;
+
+  if (hydro.channelScale === 'canal_channel' || hydro.riverTier === 'canal') {
+    baseWidth = 75 + 45 * p;
+  } else if (hydro.channelScale === 'great_river') {
+    // Yellow River & Yangtze: wide trunk channels soon after headwaters, broadening to >1km near mouth
+    baseWidth = 135 + 1265 * Math.pow(p, 0.85);
+  } else if (hydro.channelScale === 'major_river') {
+    if (hydro.crossRule === 'ford_required') {
+      // Han, Huai, Ji, Zhejiang: upper headwaters (<26% progress) are narrow/bridgeable (<180m),
+      // while mid/lower trunk reaches expand to 180-490m and require dedicated river fords.
+      baseWidth = 60 + 430 * Math.pow(p, 0.92);
+    } else {
+      // Wei, Fen, Xiang, Gan, Jialing, Min, Liao: largely bridgeable/wadeable (<180m) except very lowest confluence
+      baseWidth = 35 + 155 * Math.pow(p, 1.15);
+    }
+  } else if (hydro.channelScale === 'regional_river') {
+    baseWidth = 24 + 106 * Math.pow(p, 1.1);
+  } else {
+    baseWidth = 14 + 56 * Math.pow(p, 1.1);
+  }
+
+  // Steep bedrock gorges constrict channel width slightly
+  if (hydro.riverTier !== 'canal' && gradientMPerKm >= 1.4) {
+    baseWidth *= 0.82;
+  }
+  return Math.round(baseWidth);
+}
+
+export function getFordSuitabilityLabel(suitability: RiverFordSuitability): string {
+  switch (suitability) {
+    case 'suitable':
+      return '宜建津渡';
+    case 'too_narrow':
+      return '窄浅可直跨';
+    case 'steep_rapids':
+      return '急流险滩';
+    case 'steep_gorge':
+      return '峡谷陡岸';
+    case 'marsh_bog':
+      return '沼泽漫滩';
+  }
+}
+
+const riverFordProfileCache = new WeakMap<DEMGrid, Map<string, RiverFordProfile>>();
+
+export function getCachedRiverFordProfile(
+  river: LinearFeature,
+  dem: DEMGrid,
+  usePaleoGeography: boolean
+): RiverFordProfile {
+  let demMap = riverFordProfileCache.get(dem);
+  if (!demMap) {
+    demMap = new Map<string, RiverFordProfile>();
+    riverFordProfileCache.set(dem, demMap);
+  }
+  const cacheKey = `${river.id}|${usePaleoGeography ? 1 : 0}`;
+  const cached = demMap.get(cacheKey);
+  if (cached) return cached;
+
+  const rawPts = river.points;
+  const startRawElev =
+    rawPts.length > 0
+      ? Math.max(0, Math.round(sampleWaterwayThalwegAt(dem, rawPts[0][0], rawPts[0][1]).valleyElev))
+      : 0;
+  const endRawElev =
+    rawPts.length > 0
+      ? Math.max(
+          0,
+          Math.round(
+            sampleWaterwayThalwegAt(dem, rawPts[rawPts.length - 1][0], rawPts[rawPts.length - 1][1])
+              .valleyElev
+          )
+        )
+      : 0;
+  const pts: [number, number][] =
+    rawPts.length >= 2 && startRawElev < endRawElev - 15 ? [...rawPts].reverse() : rawPts;
+
+  const rawCumKm: number[] = [0];
+  let lengthKm = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    lengthKm += haversineKm(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+    rawCumKm.push(lengthKm);
+  }
+
+  const hydro = getRiverHydrology(river);
+  const isCanal = hydro.riverTier === 'canal';
+  const sampleCount = Math.max(24, Math.min(120, Math.round(lengthKm / 9) + 1));
+  const resampled: { lon: number; lat: number; distKm: number }[] = [];
+  if (pts.length >= 2 && lengthKm > 0) {
+    let segIdx = 0;
+    for (let s = 0; s < sampleCount; s++) {
+      const targetKm = (s / (sampleCount - 1)) * lengthKm;
+      while (segIdx < rawCumKm.length - 2 && rawCumKm[segIdx + 1] < targetKm) segIdx++;
+      const segLen = Math.max(1e-6, rawCumKm[segIdx + 1] - rawCumKm[segIdx]);
+      const t = Math.max(0, Math.min(1, (targetKm - rawCumKm[segIdx]) / segLen));
+      resampled.push({
+        lon: pts[segIdx][0] + (pts[segIdx + 1][0] - pts[segIdx][0]) * t,
+        lat: pts[segIdx][1] + (pts[segIdx + 1][1] - pts[segIdx][1]) * t,
+        distKm: targetKm,
+      });
+    }
+  } else if (pts.length === 1) {
+    resampled.push({ lon: pts[0][0], lat: pts[0][1], distKm: 0 });
+  }
+
+  // PAVA non-increasing thalweg elevations (identical to computeRiverHydrologyMetrics)
+  const rawThalwegs = resampled.map((p) => sampleWaterwayThalwegAt(dem, p.lon, p.lat));
+  const preSmooth = rawThalwegs.map((tw, i) => {
+    const prev = rawThalwegs[Math.max(0, i - 1)].valleyElev;
+    const next = rawThalwegs[Math.min(rawThalwegs.length - 1, i + 1)].valleyElev;
+    return Math.max(0, prev * 0.25 + tw.valleyElev * 0.5 + next * 0.25);
+  });
+  const blocks: { sum: number; count: number; start: number; end: number }[] = [];
+  for (let i = 0; i < preSmooth.length; i++) {
+    blocks.push({ sum: preSmooth[i], count: 1, start: i, end: i });
+    while (blocks.length >= 2) {
+      const last = blocks[blocks.length - 1];
+      const prev = blocks[blocks.length - 2];
+      if (prev.sum / prev.count < last.sum / last.count) {
+        prev.sum += last.sum;
+        prev.count += last.count;
+        prev.end = last.end;
+        blocks.pop();
+      } else break;
+    }
+  }
+  const smoothElevs = new Array<number>(preSmooth.length);
+  for (const b of blocks) {
+    const avg = Math.max(0, Math.round(b.sum / b.count));
+    for (let i = b.start; i <= b.end; i++) smoothElevs[i] = avg;
+  }
+
+  const rawGradients = resampled.map((p, i) => {
+    let l = i;
+    while (l > 0 && p.distKm - resampled[l].distKm < 12) l--;
+    let r = i;
+    while (r < resampled.length - 1 && resampled[r].distKm - p.distKm < 12) r++;
+    const winKm = Math.max(10, resampled[r].distKm - resampled[l].distKm);
+    return Math.max(0, smoothElevs[l] - smoothElevs[r]) / winKm;
+  });
+
+  const downstreamGradients = resampled.map((p, i) => {
+    let r = i;
+    while (r < resampled.length - 1 && resampled[r].distKm - p.distKm < 18) r++;
+    const winKm = Math.max(8, resampled[r].distKm - p.distKm);
+    return Math.max(0, smoothElevs[i] - smoothElevs[r]) / winKm;
+  });
+
+  // Active marsh bogs (mudflats/wetlands, not open lakes)
+  const activeBogs = MARSH_ZONES.filter(
+    (m) => m.kind === 'marsh' && (!m.paleoOnly || usePaleoGeography)
+  );
+
+  const samples: RiverFordSample[] = resampled.map((p, i) => {
+    const prevG = rawGradients[Math.max(0, i - 1)];
+    const curG = rawGradients[i];
+    const nextG = rawGradients[Math.min(rawGradients.length - 1, i + 1)];
+    const grad = Number(Math.max(prevG * 0.22 + curG * 0.56 + nextG * 0.22, curG * 0.85).toFixed(2));
+    const downGrad = downstreamGradients[i];
+    const progress01 = lengthKm > 0 ? p.distKm / lengthKm : 0;
+    const widthM = estimateLocalRiverWidthM(river, progress01, grad);
+
+    // Sample transverse left/right bank relief at ±10km perpendicular to local river tangent
+    const pPrev = resampled[Math.max(0, i - 1)];
+    const pNext = resampled[Math.min(resampled.length - 1, i + 1)];
+    const cosLat = Math.cos((p.lat * Math.PI) / 180);
+    const tx = (pNext.lon - pPrev.lon) * cosLat;
+    const ty = pNext.lat - pPrev.lat;
+    const tLen = Math.hypot(tx, ty) || 1;
+    // Perpendicular unit vector in km -> deg
+    const nxDeg = (-ty / tLen) * (10 / (111.32 * Math.max(0.3, cosLat)));
+    const nyDeg = (tx / tLen) * (10 / 110.57);
+    const leftElev = sampleElevationAt(dem, p.lon + nxDeg, p.lat + nyDeg);
+    const rightElev = sampleElevationAt(dem, p.lon - nxDeg, p.lat - nyDeg);
+    const leftRelief = Math.max(0, leftElev - smoothElevs[i]);
+    const rightRelief = Math.max(0, rightElev - smoothElevs[i]);
+    const minBankReliefM = Math.round(Math.min(leftRelief, rightRelief));
+    const avgBankReliefM = (leftRelief + rightRelief) * 0.5;
+
+    let inBog = false;
+    for (const bog of activeBogs) {
+      if (pointInLonLatPolygon(p.lon, p.lat, bog.polygon)) {
+        inBog = true;
+        break;
+      }
+    }
+
+    let suitability: RiverFordSuitability;
+    if (widthM < FORD_REQUIRED_WIDTH_M) {
+      suitability = 'too_narrow';
+    } else if (!isCanal && ((grad >= 1.4 && downGrad >= 0.75) || grad >= 3.2)) {
+      // Interior rapids/cataract reaches (gorge exits like Mengjin flatten immediately downstream and remain fordable)
+      suitability = 'steep_rapids';
+    } else if (!isCanal && (minBankReliefM >= 260 || (avgBankReliefM >= 380 && minBankReliefM >= 180))) {
+      suitability = 'steep_gorge';
+    } else if (inBog) {
+      suitability = 'marsh_bog';
+    } else {
+      suitability = 'suitable';
+    }
+
+    return {
+      lon: p.lon,
+      lat: p.lat,
+      distKm: Number(p.distKm.toFixed(1)),
+      progress01,
+      elevM: smoothElevs[i],
+      gradientMPerKm: grad,
+      estimatedWidthM: widthM,
+      minBankReliefM,
+      suitability,
+    };
+  });
+
+  // Smooth isolated 1-sample suitability flickers so map highlights stay clean
+  for (let i = 1; i < samples.length - 1; i++) {
+    if (
+      samples[i - 1].suitability === samples[i + 1].suitability &&
+      samples[i].suitability !== samples[i - 1].suitability
+    ) {
+      samples[i].suitability = samples[i - 1].suitability;
+    }
+  }
+
+  // Group into contiguous runs for fast map rendering
+  const suitableRuns: [number, number][][] = [];
+  const unsuitableWideRuns: {
+    coords: [number, number][];
+    reason: Exclude<RiverFordSuitability, 'suitable' | 'too_narrow'>;
+  }[] = [];
+  let suitableKm = 0;
+  let wideKm = 0;
+
+  let curSuitable: [number, number][] = [];
+  let curUnsuitable: {
+    coords: [number, number][];
+    reason: Exclude<RiverFordSuitability, 'suitable' | 'too_narrow'>;
+  } | null = null;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const segKm = Math.max(0, b.distKm - a.distKm);
+    if (a.suitability !== 'too_narrow') wideKm += segKm;
+    if (a.suitability === 'suitable') {
+      suitableKm += segKm;
+      if (curUnsuitable && curUnsuitable.coords.length >= 2) {
+        unsuitableWideRuns.push(curUnsuitable);
+      }
+      curUnsuitable = null;
+      if (curSuitable.length === 0) curSuitable.push([a.lon, a.lat]);
+      curSuitable.push([b.lon, b.lat]);
+    } else if (a.suitability !== 'too_narrow') {
+      if (curSuitable.length >= 2) suitableRuns.push(curSuitable);
+      curSuitable = [];
+      if (curUnsuitable && curUnsuitable.reason === a.suitability) {
+        curUnsuitable.coords.push([b.lon, b.lat]);
+      } else {
+        if (curUnsuitable && curUnsuitable.coords.length >= 2) {
+          unsuitableWideRuns.push(curUnsuitable);
+        }
+        curUnsuitable = {
+          coords: [
+            [a.lon, a.lat],
+            [b.lon, b.lat],
+          ],
+          reason: a.suitability,
+        };
+      }
+    } else {
+      if (curSuitable.length >= 2) suitableRuns.push(curSuitable);
+      curSuitable = [];
+      if (curUnsuitable && curUnsuitable.coords.length >= 2) {
+        unsuitableWideRuns.push(curUnsuitable);
+      }
+      curUnsuitable = null;
+    }
+  }
+  if (curSuitable.length >= 2) suitableRuns.push(curSuitable);
+  if (curUnsuitable && curUnsuitable.coords.length >= 2) unsuitableWideRuns.push(curUnsuitable);
+
+  const minWidthM = samples.length > 0 ? Math.min(...samples.map((s) => s.estimatedWidthM)) : 0;
+  const maxWidthM = samples.length > 0 ? Math.max(...samples.map((s) => s.estimatedWidthM)) : 0;
+
+  const profile: RiverFordProfile = {
+    riverId: river.id,
+    riverName: river.name,
+    lengthKm: Math.round(lengthKm),
+    minWidthM,
+    maxWidthM,
+    samples,
+    cumKm: samples.map((s) => s.distKm),
+    suitableRuns,
+    unsuitableWideRuns,
+    suitableKm: Math.round(suitableKm),
+    wideKm: Math.round(wideKm),
+  };
+
+  demMap.set(cacheKey, profile);
+  return profile;
+}
+
+export function evaluateRiverPointFordProfile(
+  river: LinearFeature,
+  lon: number,
+  lat: number,
+  dem: DEMGrid,
+  usePaleoGeography: boolean
+): RiverFordPointEvaluation {
+  const profile = getCachedRiverFordProfile(river, dem, usePaleoGeography);
+  const sampleCoords: [number, number][] = profile.samples.map((s) => [s.lon, s.lat]);
+  const proj = closestPointOnLonLatPolyline(lon, lat, sampleCoords);
+
+  let bestIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < profile.samples.length; i++) {
+    const s = profile.samples[i];
+    const d = haversineKm(proj.lon, proj.lat, s.lon, s.lat);
+    if (d < bestD) {
+      bestD = d;
+      bestIdx = i;
+    }
+  }
+
+  const s = profile.samples[bestIdx] ?? {
+    lon: proj.lon,
+    lat: proj.lat,
+    distKm: 0,
+    progress01: 0,
+    elevM: 0,
+    gradientMPerKm: 0,
+    estimatedWidthM: 60,
+    minBankReliefM: 0,
+    suitability: 'too_narrow' as RiverFordSuitability,
+  };
+
+  let reasonText = '';
+  if (s.suitability === 'suitable') {
+    reasonText = `宽约 ${s.estimatedWidthM}m · 坡降 ${s.gradientMPerKm.toFixed(2)} m/km，水缓岸平宜建津渡`;
+  } else if (s.suitability === 'too_narrow') {
+    reasonText = `该段河宽仅约 ${s.estimatedWidthM}m（<${FORD_REQUIRED_WIDTH_M}m），陆路可徒涉或架桥直跨，无需专设津渡`;
+  } else if (s.suitability === 'steep_rapids') {
+    reasonText = `该段坡降达 ${s.gradientMPerKm.toFixed(2)} m/km，属急流险滩，水流湍急不宜摆渡`;
+  } else if (s.suitability === 'steep_gorge') {
+    reasonText = `该段两岸峡谷高差约 ${s.minBankReliefM}m，陡崖绝壁车马难以下滩建渡`;
+  } else {
+    reasonText = `该段陷入沼泽漫滩，岸基泥泞分汊，不宜修筑稳固津渡`;
+  }
+
+  return {
+    river,
+    distToRiverKm: proj.distKm,
+    snappedLon: proj.lon,
+    snappedLat: proj.lat,
+    estimatedWidthM: s.estimatedWidthM,
+    gradientMPerKm: s.gradientMPerKm,
+    minBankReliefM: s.minBankReliefM,
+    suitability: s.suitability,
+    reasonText,
+  };
+}
+
+/**
+ * Evaluates a geographic point against the closest active natural river (within `maxDistKm`)
+ * for interactive ford placement and geomorphological validation.
+ */
+export function evaluateNearestRiverFordSuitability(
+  lon: number,
+  lat: number,
+  dem: DEMGrid,
+  usePaleoGeography: boolean,
+  maxDistKm = 24
+): RiverFordPointEvaluation | null {
+  const rivers = getActiveRivers(usePaleoGeography);
+  let best: RiverFordPointEvaluation | null = null;
+  for (const rv of rivers) {
+    if (rv.points.length < 2) continue;
+    const coarse = closestPointOnLonLatPolyline(lon, lat, rv.points);
+    if (coarse.distKm > maxDistKm) continue;
+    const ev = evaluateRiverPointFordProfile(rv, lon, lat, dem, usePaleoGeography);
+    if (ev.distToRiverKm <= maxDistKm && (!best || ev.distToRiverKm < best.distToRiverKm)) {
+      best = ev;
+    }
+  }
+  return best;
+}
+
+function segmentIntersection2D(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): { t: number; u: number; x: number; y: number } | null {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-12) return null;
+  const qpX = cx - ax;
+  const qpY = cy - ay;
+  const t = (qpX * sY - qpY * sX) / denom;
+  const u = (qpX * rY - qpY * rX) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { t, u, x: ax + t * rX, y: ay + t * rY };
+  }
+  return null;
+}
+
+/**
+ * Per-Reach River-Width Crossing Guard for land routes (`official_road` / `mountain_trail`).
+ * Instead of blanket whole-river blocking, inspects the exact crossing point along each active river:
+ * - Narrow/shallow reaches (`estimatedWidthM < FORD_REQUIRED_WIDTH_M` = 180m) may be crossed directly by land roads.
+ * - Wide trunk reaches (`estimatedWidthM >= 180m`) block direct land crossing unless at least one endpoint
+ *   is a `river_ford` situated on that river (<= 28 km).
+ */
+export function detectMajorRiverCrossingForLandRoute(
+  fromNode: { id: string; lon: number; lat: number; kind: 'settlement' | 'mountain_pass' | 'river_ford' },
+  toNode: { id: string; lon: number; lat: number; kind: 'settlement' | 'mountain_pass' | 'river_ford' },
+  routeType: RouteType,
+  dem: DEMGrid,
+  config: VoronoiConfig,
+  chokepoints: Chokepoint[],
+  existingPath?: [number, number][]
+): MajorRiverCrossingCheck {
+  if (routeType === 'river_way') {
+    return {
+      blocked: false,
+      blockingRivers: [],
+      blockingCrossings: [],
+      suggestedFords: [],
+      candidatePath: existingPath ?? [],
+    };
+  }
+
+  let path = existingPath;
+  if (!path || path.length < 2) {
+    const tempNodes: Record<string, Chokepoint> = {
+      [fromNode.id]: {
+        id: fromNode.id,
+        name: fromNode.id,
+        modernRef: '',
+        kind: fromNode.kind === 'river_ford' ? 'river_ford' : 'mountain_pass',
+        tier: 'medium',
+        lon: fromNode.lon,
+        lat: fromNode.lat,
+      },
+      [toNode.id]: {
+        id: toNode.id,
+        name: toNode.id,
+        modernRef: '',
+        kind: toNode.kind === 'river_ford' ? 'river_ford' : 'mountain_pass',
+        tier: 'medium',
+        lon: toNode.lon,
+        lat: toNode.lat,
+      },
+    };
+    const tempRoute: RouteEdge = {
+      id: '__crossing_check__',
+      from: fromNode.id,
+      to: toNode.id,
+      routeType,
+      chokepointIds: [],
+    };
+    path = computeRoutePath(tempRoute, {}, tempNodes, dem, config);
+  }
+
+  if (path.length < 2) {
+    return {
+      blocked: false,
+      blockingRivers: [],
+      blockingCrossings: [],
+      suggestedFords: [],
+      candidatePath: path,
+    };
+  }
+
+  const pathCumKm: number[] = [0];
+  for (let i = 0; i < path.length - 1; i++) {
+    pathCumKm.push(pathCumKm[i] + haversineKm(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]));
+  }
+
+  const activeRivers = getActiveRivers(config.usePaleoGeography).filter((rv) => rv.points.length >= 2);
+  const blockingRivers: LinearFeature[] = [];
+  const blockingCrossings: BlockingRiverCrossing[] = [];
+  const suggestedFordMap = new Map<string, { cp: Chokepoint; scoreKm: number }>();
+
+  for (const rv of activeRivers) {
+    // Quick skip: rivers whose max width never reaches FORD_REQUIRED_WIDTH_M can always be crossed directly
+    const fordProfile = getCachedRiverFordProfile(rv, dem, config.usePaleoGeography);
+    if (fordProfile.maxWidthM < FORD_REQUIRED_WIDTH_M) continue;
+
+    // Exempt if either endpoint is a river_ford situated on this river (<= 28 km)
+    if (
+      fromNode.kind === 'river_ford' &&
+      closestPointOnLonLatPolyline(fromNode.lon, fromNode.lat, rv.points).distKm <= 28
+    ) {
+      continue;
+    }
+    if (
+      toNode.kind === 'river_ford' &&
+      closestPointOnLonLatPolyline(toNode.lon, toNode.lat, rv.points).distKm <= 28
+    ) {
+      continue;
+    }
+
+    const hits: { segIdx: number; pathKm: number; lon: number; lat: number }[] = [];
+    for (let i = 0; i < path.length - 1; i++) {
+      const [ax, ay] = path[i];
+      const [bx, by] = path[i + 1];
+      const segLenKm = pathCumKm[i + 1] - pathCumKm[i];
+      const minPx = Math.min(ax, bx);
+      const maxPx = Math.max(ax, bx);
+      const minPy = Math.min(ay, by);
+      const maxPy = Math.max(ay, by);
+      for (let j = 0; j < rv.points.length - 1; j++) {
+        const [cx, cy] = rv.points[j];
+        const [dx, dy] = rv.points[j + 1];
+        if (Math.max(cx, dx) < minPx || Math.min(cx, dx) > maxPx) continue;
+        if (Math.max(cy, dy) < minPy || Math.min(cy, dy) > maxPy) continue;
+        const hit = segmentIntersection2D(ax, ay, bx, by, cx, cy, dx, dy);
+        if (hit) {
+          const hitKm = pathCumKm[i] + hit.t * segLenKm;
+          if (hits.length === 0 || Math.abs(hitKm - hits[hits.length - 1].pathKm) > 0.5) {
+            hits.push({ segIdx: i, pathKm: hitKm, lon: hit.x, lat: hit.y });
+          }
+        }
+      }
+    }
+
+    if (hits.length === 0) continue;
+
+    let trueCrossingHit: { lon: number; lat: number } | null = null;
+    if (hits.length % 2 === 1) {
+      trueCrossingHit = hits[Math.floor(hits.length / 2)];
+    } else {
+      for (let h = 0; h < hits.length - 1; h += 2) {
+        const startIdx = hits[h].segIdx + 1;
+        const endIdx = hits[h + 1].segIdx;
+        let maxExcursion = 0;
+        for (let k = startIdx; k <= endIdx && k < path.length; k++) {
+          const d = closestPointOnLonLatPolyline(path[k][0], path[k][1], rv.points).distKm;
+          if (d > maxExcursion) maxExcursion = d;
+        }
+        if (maxExcursion >= 10) {
+          trueCrossingHit = hits[h];
+          break;
+        }
+      }
+    }
+
+    if (!trueCrossingHit) continue;
+
+    // Ignore hairline centerline touch right at an endpoint that literally sits on the river centerline (<= 2 km)
+    const fromDistToRv = closestPointOnLonLatPolyline(fromNode.lon, fromNode.lat, rv.points).distKm;
+    const toDistToRv = closestPointOnLonLatPolyline(toNode.lon, toNode.lat, rv.points).distKm;
+    if (
+      (fromDistToRv <= 2.0 && haversineKm(trueCrossingHit.lon, trueCrossingHit.lat, fromNode.lon, fromNode.lat) <= 4.0) ||
+      (toDistToRv <= 2.0 && haversineKm(trueCrossingHit.lon, trueCrossingHit.lat, toNode.lon, toNode.lat) <= 4.0)
+    ) {
+      continue;
+    }
+
+    // Evaluate local channel width at the EXACT crossing point!
+    const evalAtCrossing = evaluateRiverPointFordProfile(
+      rv,
+      trueCrossingHit.lon,
+      trueCrossingHit.lat,
+      dem,
+      config.usePaleoGeography
+    );
+    if (evalAtCrossing.estimatedWidthM < FORD_REQUIRED_WIDTH_M) {
+      // Narrow/shallow reach of this river -> land route can bridge or wade directly!
+      continue;
+    }
+
+    blockingRivers.push(rv);
+    blockingCrossings.push({
+      river: rv,
+      crossingLon: trueCrossingHit.lon,
+      crossingLat: trueCrossingHit.lat,
+      estimatedWidthM: evalAtCrossing.estimatedWidthM,
+    });
+
+    for (const cp of chokepoints) {
+      if (cp.kind !== 'river_ford') continue;
+      if (closestPointOnLonLatPolyline(cp.lon, cp.lat, rv.points).distKm <= 30) {
+        const scoreKm =
+          haversineKm(fromNode.lon, fromNode.lat, cp.lon, cp.lat) +
+          haversineKm(cp.lon, cp.lat, toNode.lon, toNode.lat);
+        const prev = suggestedFordMap.get(cp.id);
+        if (!prev || scoreKm < prev.scoreKm) {
+          suggestedFordMap.set(cp.id, { cp, scoreKm });
+        }
+      }
+    }
+  }
+
+  const suggestedFords = Array.from(suggestedFordMap.values())
+    .sort((a, b) => a.scoreKm - b.scoreKm)
+    .slice(0, 3)
+    .map((x) => x.cp);
+
+  return {
+    blocked: blockingRivers.length > 0,
+    blockingRivers,
+    blockingCrossings,
+    suggestedFords,
+    candidatePath: path,
+  };
+}
+
+
 

@@ -11,6 +11,7 @@ import {
   FACTIONS,
   GEO_REGIONS,
   getChokepointFaction,
+  getGraphNodeDisplayName,
   getMarshHydrology,
   getRiverHydrology,
   getRouteDisplayName,
@@ -30,6 +31,7 @@ import {
   getTierCameraFocusZoom,
 } from '../engine/vectorOverlayRenderer';
 import {
+  closestPointOnLonLatPolyline,
   computeMarshHydrologyMetrics,
   computeRiverHydrologyMetrics,
   computeRouteMetrics,
@@ -80,6 +82,7 @@ interface InspectorPanelProps {
   onUpdateRoute: (id: string, patch: Partial<RouteEdge>) => void;
   onDeleteRoute: (id: string) => void;
   onAddCompanionRoute: (fromId: string, toId: string, routeType: RouteType) => void;
+  onSplitRouteAtChokepoint?: (routeId: string, chokepointId: string) => void;
   onJumpCamera: (lon: number, lat: number, zoom: number) => void;
   onExportGeoRegionGeoJSON: (regionId: GeoRegionId) => void;
   onHoverRouteProbe?: (probe: RouteProfileProbe | null) => void;
@@ -147,6 +150,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateRoute,
   onDeleteRoute,
   onAddCompanionRoute,
+  onSplitRouteAtChokepoint,
   onJumpCamera,
   onExportGeoRegionGeoJSON,
   onHoverRouteProbe,
@@ -154,6 +158,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const settlementsById = useMemo(
     () => Object.fromEntries(settlements.map((s) => [s.id, s])),
     [settlements]
+  );
+
+  const chokepointsById = useMemo(
+    () => Object.fromEntries(chokepoints.map((c) => [c.id, c])),
+    [chokepoints]
   );
 
   // Faction inspector collapsible sections (all collapsed by default)
@@ -186,9 +195,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       settlementsById,
       dem,
       config,
-      routePaths?.[selectedRoute.id]
+      routePaths?.[selectedRoute.id],
+      chokepointsById
     );
-  }, [selectedRoute, settlementsById, dem, config, routePaths]);
+  }, [selectedRoute, settlementsById, chokepointsById, dem, config, routePaths]);
 
   const selectedRouteProfile = useMemo(() => {
     if (!selectedRoute) return null;
@@ -204,9 +214,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       attachedCps,
       dem,
       config,
-      routePaths?.[selectedRoute.id]
+      routePaths?.[selectedRoute.id],
+      chokepointsById
     );
-  }, [selectedRoute, settlementsById, chokepoints, dem, config, routePaths]);
+  }, [selectedRoute, settlementsById, chokepointsById, chokepoints, dem, config, routePaths]);
 
   const selectedRiver = useMemo(
     () => (selected?.kind === 'river' ? RIVERS.find((r) => r.id === selected.id) ?? null : null),
@@ -1370,6 +1381,57 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
+        {/* Direct Incident Strategic Routes (Unified Settlement / Pass / Ford Graph) */}
+        {(() => {
+          const incidentRoutes = routes.filter((r) => r.from === st.id || r.to === st.id);
+          if (incidentRoutes.length === 0) return null;
+          return (
+            <div className="border-t border-[#202B3A] pt-4 text-xs">
+              <div className="font-medium text-[#94A3B8] mb-2">
+                直连战略通道 ({incidentRoutes.length})
+              </div>
+              <div className="flex flex-col gap-1">
+                {incidentRoutes.map((r) => {
+                  const otherId = r.from === st.id ? r.to : r.from;
+                  const otherCp = chokepointsById[otherId];
+                  const otherName = getGraphNodeDisplayName(otherId, settlementsById, chokepointsById, era);
+                  const isWater = r.routeType === 'river_way';
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => onSelect({ kind: 'route', id: r.id })}
+                      className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                    >
+                      <span
+                        className={`font-medium truncate ${
+                          isWater ? 'text-[#7DD3FC]' : 'text-[#E6EDF3]'
+                        }`}
+                      >
+                        {getRouteDisplayName(r, settlementsById, era, chokepointsById)}
+                      </span>
+                      <span className="text-[11px] shrink-0 ml-2 flex items-center gap-1">
+                        <span className="text-[#64748B]">→</span>
+                        <span
+                          className={
+                            otherCp
+                              ? otherCp.kind === 'river_ford'
+                                ? 'text-[#38BDF8]'
+                                : 'text-[#E07A5F]'
+                              : 'text-[#CBD5E1]'
+                          }
+                        >
+                          {otherName}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Auto-detected Voronoi Adjacencies */}
         {stats && (
           <div className="border-t border-[#202B3A] pt-4 text-xs">
@@ -1644,70 +1706,127 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             );
           })()}
 
-          {isFord ? (
-            <div className="flex flex-col gap-1.5">
-              {!isPresetHistoricalChokepoint(cp.id) && (
-                <div className="text-[11px] text-[#7D8FA6]">
-                  自定义津渡由水系决定，不可拖离水道，可在地图上沿水路航道滑动微调。
+          {(() => {
+            const connectedRoutes = routes.filter((r) => r.from === cp.id || r.to === cp.id);
+            const splittableRoutes = onSplitRouteAtChokepoint
+              ? routes.filter((r) => {
+                  if (r.routeType === 'river_way') return false;
+                  if (r.from === cp.id || r.to === cp.id) return false;
+                  const pts = routePaths?.[r.id];
+                  if (!pts || pts.length < 2) return false;
+                  return closestPointOnLonLatPolyline(cp.lon, cp.lat, pts).distKm <= 35;
+                })
+              : [];
+
+            return (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[#8B9BB0]">
+                    直连路段（{connectedRoutes.length}）
+                  </span>
+                  {connectedRoutes.length > 0 ? (
+                    <div className="flex flex-col gap-1">
+                      {connectedRoutes.map((r) => {
+                        const otherId = r.from === cp.id ? r.to : r.from;
+                        const otherName = getGraphNodeDisplayName(
+                          otherId,
+                          settlementsById,
+                          chokepointsById,
+                          era
+                        );
+                        const isWater = r.routeType === 'river_way';
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => onSelect({ kind: 'route', id: r.id })}
+                            className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                          >
+                            <span
+                              className={`font-medium truncate ${
+                                isWater ? 'text-[#38BDF8]' : 'text-[#E6EDF3]'
+                              }`}
+                            >
+                              {getRouteDisplayName(r, settlementsById, era, chokepointsById)}
+                            </span>
+                            <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                              通 {otherName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="px-2.5 py-2 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+                      暂未直连路段：可切换顶部「连线建道」工具直接从此节点连向周边城池、关隘或津渡。
+                    </div>
+                  )}
                 </div>
-              )}
-              <span className="text-[#8B9BB0] mt-1">
-                自动锁控的水路航道（{lockedWaterways.length}）
-              </span>
-              {lockedWaterways.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  {lockedWaterways.map((r) => {
-                    const a = settlementsById[r.from];
-                    const b = settlementsById[r.to];
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => onSelect({ kind: 'route', id: r.id })}
-                        className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
-                      >
-                        <span className="text-[#38BDF8] font-medium truncate">
-                          {getRouteDisplayName(r, settlementsById, era)}
-                        </span>
-                        <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
-                          {a ? getSettlementDisplayName(a, era) : ''} ⇄{' '}
-                          {b ? getSettlementDisplayName(b, era) : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="px-2.5 py-2 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
-                  未贴合任何水路航道，可在地图上将其滑至水道曲线上。
-                </div>
-              )}
-            </div>
-          ) : (
-            <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0]">锁控的陆路通道</span>
-              <select
-                value={cp.controlsRouteId || ''}
-                onChange={(e) =>
-                  onUpdateChokepoint(cp.id, { controlsRouteId: e.target.value || undefined })
-                }
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-              >
-                <option value="">未绑定陆路通道</option>
-                {landRoutes.map((r) => {
-                  const a = settlementsById[r.from];
-                  const b = settlementsById[r.to];
-                  if (!a || !b) return null;
-                  return (
-                    <option key={r.id} value={r.id}>
-                      {getRouteDisplayName(r, settlementsById, era)}（
-                      {getSettlementDisplayName(a, era)} ⇄ {getSettlementDisplayName(b, era)}）
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-          )}
+
+                {splittableRoutes.length > 0 && onSplitRouteAtChokepoint && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[#8B9BB0]">途经附近的未拆分陆路</span>
+                    <div className="flex flex-col gap-1">
+                      {splittableRoutes.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] border border-[#243040] rounded gap-2"
+                        >
+                          <span className="text-[#CBD5E1] truncate">
+                            {getRouteDisplayName(r, settlementsById, era, chokepointsById)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onSplitRouteAtChokepoint(r.id, cp.id)}
+                            className="px-2 py-0.5 text-[11px] bg-[#1E293B] hover:bg-[#D99B26]/20 text-[#F5D38E] border border-[#D99B26]/40 rounded shrink-0 cursor-pointer transition-colors"
+                          >
+                            按此点拆分
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {isFord && (
+                  <div className="flex flex-col gap-1.5">
+                    {!isPresetHistoricalChokepoint(cp.id) && (
+                      <div className="text-[11px] text-[#7D8FA6]">
+                        自定义津渡由水系决定，不可拖离水道，可在地图上沿水路航道滑动微调。
+                      </div>
+                    )}
+                    <span className="text-[#8B9BB0]">
+                      沿水路锁控的航道（{lockedWaterways.length}）
+                    </span>
+                    {lockedWaterways.length > 0 ? (
+                      <div className="flex flex-col gap-1">
+                        {lockedWaterways.map((r) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => onSelect({ kind: 'route', id: r.id })}
+                            className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                          >
+                            <span className="text-[#38BDF8] font-medium truncate">
+                              {getRouteDisplayName(r, settlementsById, era, chokepointsById)}
+                            </span>
+                            <span className="text-[11px] text-[#8B9BB0] shrink-0 ml-2">
+                              {getGraphNodeDisplayName(r.from, settlementsById, chokepointsById, era)} ⇄{' '}
+                              {getGraphNodeDisplayName(r.to, settlementsById, chokepointsById, era)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="px-2.5 py-2 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+                        当前河段暂无叠加水路航道，仍可作为陆路过河津渡使用。
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {cp.note && (
@@ -1871,6 +1990,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="text-sm text-[#E5A93B] mt-0.5">{rm.avgGradientMPerKm} m/km</div>
             <div className="text-[10px] text-[#7D8FA6] mt-0.5">
               峰值 {rm.maxGradientMPerKm} m/km
+            </div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">估算河宽范围</div>
+            <div className="text-sm text-[#CBD5E1] mt-0.5">
+              {rm.minWidthM}–{rm.maxWidthM}m
+            </div>
+            <div className="text-[10px] text-[#64748B] font-sans mt-0.5">
+              {rm.wideKm > 0 ? `宽河段约 ${rm.wideKm} km` : '全线窄浅可直跨'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">宜建津渡里程</div>
+            <div className="text-sm text-[#2DD4BF] mt-0.5">
+              {rm.wideKm > 0 ? `${rm.suitableFordKm} km` : '无需津渡'}
+            </div>
+            <div className="text-[10px] text-[#64748B] font-sans mt-0.5">
+              {rm.wideKm > 0
+                ? `占宽河段 ${Math.round((rm.suitableFordKm / Math.max(1, rm.wideKm)) * 100)}%`
+                : '陆路可徒涉或架桥'}
             </div>
           </div>
         </div>
@@ -2169,7 +2308,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
                 >
                   <span className="text-[#7DD3FC] truncate">
-                    {getRouteDisplayName(rt, settlementsById, era)}
+                    {getRouteDisplayName(rt, settlementsById, era, chokepointsById)}
                   </span>
                   <span className="text-[10px] text-[#64748B] shrink-0 ml-2">查看剖面</span>
                 </button>
@@ -2353,6 +2492,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   if (!route || !selectedRouteMetrics || !selectedRouteProfile) return null;
   const fromS = settlementsById[route.from];
   const toS = settlementsById[route.to];
+  const fromCp = chokepointsById[route.from];
+  const toCp = chokepointsById[route.to];
+  const fromNodeName = getGraphNodeDisplayName(route.from, settlementsById, chokepointsById, era);
+  const toNodeName = getGraphNodeDisplayName(route.to, settlementsById, chokepointsById, era);
   const metrics = selectedRouteMetrics;
 
   const pairRoutes = routes.filter(
@@ -2362,7 +2505,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const landTwin = pairRoutes.find((r) => r.routeType !== 'river_way');
   const waterTwin = pairRoutes.find((r) => r.routeType === 'river_way');
 
-  const displayRouteName = getRouteDisplayName(route, settlementsById, era);
+  const displayRouteName = getRouteDisplayName(route, settlementsById, era, chokepointsById);
   const nameSourceLabel = route.nameSource === 'historical' ? '史籍专名' : '地理通名';
 
   return (
@@ -2378,11 +2521,50 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">
             {displayRouteName}
           </h2>
-          <div className="text-xs text-[#7D8FA6] mt-0.5">
-            {fromS ? getSettlementDisplayName(fromS, era) : ''} ⇄{' '}
-            {toS ? getSettlementDisplayName(toS, era) : ''} ·{' '}
-            <span className="font-mono text-[11px]">{route.id}</span>
+          <div className="text-xs text-[#7D8FA6] mt-1 flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                fromS
+                  ? onSelect({ kind: 'settlement', id: fromS.id })
+                  : fromCp
+                    ? onSelect({ kind: 'chokepoint', id: fromCp.id })
+                    : undefined
+              }
+              className="hover:underline cursor-pointer"
+              style={{
+                color: fromCp
+                  ? fromCp.kind === 'river_ford'
+                    ? '#38BDF8'
+                    : '#E07A5F'
+                  : '#CBD5E1',
+              }}
+            >
+              {fromNodeName}
+            </button>
+            <span>⇄</span>
+            <button
+              type="button"
+              onClick={() =>
+                toS
+                  ? onSelect({ kind: 'settlement', id: toS.id })
+                  : toCp
+                    ? onSelect({ kind: 'chokepoint', id: toCp.id })
+                    : undefined
+              }
+              className="hover:underline cursor-pointer"
+              style={{
+                color: toCp
+                  ? toCp.kind === 'river_ford'
+                    ? '#38BDF8'
+                    : '#E07A5F'
+                  : '#CBD5E1',
+              }}
+            >
+              {toNodeName}
+            </button>
           </div>
+          <div className="font-mono text-[10px] text-[#586A80] mt-0.5">{route.id}</div>
         </div>
         <button
           type="button"
@@ -2543,27 +2725,61 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             })()}
           </div>
         ) : (
-          <label className="flex flex-col gap-1">
-            <span className="text-[#8B9BB0]">途经关隘卡口</span>
-            <select
-              value={route.chokepointIds[0] || ''}
-              onChange={(e) =>
-                onUpdateRoute(route.id, {
-                  chokepointIds: e.target.value ? [e.target.value] : [],
-                })
-              }
-              className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-            >
-              <option value="">无阻隔关隘</option>
-              {chokepoints
-                .filter((cp) => cp.kind !== 'river_ford')
-                .map((cp) => (
-                  <option key={cp.id} value={cp.id}>
-                    {cp.name}（{CHOKEPOINT_LABELS[cp.kind]}）
-                  </option>
-                ))}
-            </select>
-          </label>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[#8B9BB0]">沿线可插入拆分的关隘 / 津渡</span>
+            {(() => {
+              const pts = routePaths?.[route.id];
+              const nearbyCps =
+                pts && pts.length >= 2 && onSplitRouteAtChokepoint
+                  ? chokepoints
+                      .filter((cp) => cp.id !== route.from && cp.id !== route.to)
+                      .map((cp) => ({
+                        cp,
+                        distKm: closestPointOnLonLatPolyline(cp.lon, cp.lat, pts).distKm,
+                      }))
+                      .filter((x) => x.distKm <= 45)
+                      .sort((a, b) => a.distKm - b.distKm)
+                      .slice(0, 4)
+                  : [];
+
+              return nearbyCps.length > 0 && onSplitRouteAtChokepoint ? (
+                <div className="flex flex-col gap-1">
+                  {nearbyCps.map(({ cp, distKm }) => (
+                    <div
+                      key={cp.id}
+                      className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded gap-2"
+                    >
+                      <div className="truncate">
+                        <span
+                          className={
+                            cp.kind === 'river_ford'
+                              ? 'text-[#38BDF8] font-medium'
+                              : 'text-[#E07A5F] font-medium'
+                          }
+                        >
+                          {cp.name}
+                        </span>
+                        <span className="text-[10px] text-[#64748B] ml-1.5 font-mono">
+                          {Math.round(distKm)}km
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onSplitRouteAtChokepoint(route.id, cp.id)}
+                        className="px-2 py-0.5 text-[11px] bg-[#1E293B] hover:bg-[#D99B26]/20 text-[#F5D38E] border border-[#D99B26]/40 rounded shrink-0 cursor-pointer transition-colors"
+                      >
+                        插入拆分
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+                  本段已为独立路段（沿线 45 km 内无未拆分的关隘或津渡）
+                </div>
+              );
+            })()}
+          </div>
         )}
 
         <label className="flex flex-col gap-1">
@@ -2580,8 +2796,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       {/* Interactive Sequential Along-Route Elevation & Resistance Profile (Start -> End) */}
       {(() => {
-        const fromLabel = fromS ? getSettlementDisplayName(fromS, era) : '起点';
-        const toLabel = toS ? getSettlementDisplayName(toS, era) : '终点';
+        const fromLabel = fromNodeName || '起点';
+        const toLabel = toNodeName || '终点';
         const profile = selectedRouteProfile;
         const isWaterLevel = (lvl: RouteProfileLevel) =>
           lvl === 'water_smooth' || lvl === 'water_moderate' || lvl === 'water_hard';

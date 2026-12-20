@@ -4,6 +4,7 @@ import {
   CHINA_BOUNDS,
   FACTIONS,
   GEO_REGIONS,
+  getGraphNodeDisplayName,
   getRouteDisplayName,
   getSettlementDisplayName,
   getSettlementGeoRegionId,
@@ -32,7 +33,11 @@ import {
 } from '../engine/vectorOverlayRenderer';
 import {
   costToRouteHex,
+  evaluateNearestRiverFordSuitability,
+  FORD_REQUIRED_WIDTH_M,
+  getCachedRiverFordProfile,
   getCostDifficultyLabel,
+  getFordSuitabilityLabel,
   projectPointToWaterways,
   sampleHDTraversalCostAt,
   WATERWAY_HEX,
@@ -126,6 +131,7 @@ interface MapCanvasProps {
   onSelect: (entity: SelectedEntity) => void;
   onMoveSettlement: (id: string, lon: number, lat: number) => void;
   onMoveChokepoint: (id: string, lon: number, lat: number) => void;
+  onFinishMoveNode?: (kind: 'settlement' | 'chokepoint', id: string, lon: number, lat: number) => void;
   onAddSettlement: (lon: number, lat: number) => void;
   onAddChokepoint: (lon: number, lat: number, kind: ChokepointKind) => void;
   onToggleRoute: (fromId: string, toId: string) => void;
@@ -203,6 +209,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelect,
   onMoveSettlement,
   onMoveChokepoint,
+  onFinishMoveNode,
   onAddSettlement,
   onAddChokepoint,
   onToggleRoute,
@@ -233,7 +240,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   });
   const hoveredRouteIdRef = useRef<string | null>(null);
   const hoveredWaterFeatureRef = useRef<{ kind: 'river' | 'marsh'; id: string } | null>(null);
-  const placementPreviewRef = useRef<{ wx: number; wy: number; kind: ChokepointKind } | null>(null);
+  const placementPreviewRef = useRef<{
+    wx: number;
+    wy: number;
+    kind: ChokepointKind;
+    blockedReason?: string;
+    widthM?: number;
+    riverName?: string;
+  } | null>(null);
   const frameRafRef = useRef<number | null>(null);
   const pendingWheelRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
   const wheelActiveUntilRef = useRef(0);
@@ -251,6 +265,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const dragStateRef = useRef<{
     type: 'pan' | 'settlement' | 'chokepoint' | null;
     id?: string;
+    lastLon?: number;
+    lastLat?: number;
     pendingClickHits?: Array<
       | { kind: 'route'; id: string }
       | { kind: 'river'; id: string }
@@ -280,6 +296,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const settlementsById = useMemo(
     () => Object.fromEntries(settlements.map((s) => [s.id, s])),
     [settlements]
+  );
+
+  const chokepointsById = useMemo(
+    () => Object.fromEntries(chokepoints.map((c) => [c.id, c])),
+    [chokepoints]
   );
 
   // Precompute unified per-segment difficulty-colored route geometry & label anchors in world coords
@@ -372,8 +393,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // First pass: waterways stay 100% locked to exact river centerlines (zero twisting/crossing!)
     for (const route of routes) {
       if (route.routeType !== 'river_way') continue;
-      const a = settlementsById[route.from];
-      const b = settlementsById[route.to];
+      const a = settlementsById[route.from] ?? chokepointsById[route.from];
+      const b = settlementsById[route.to] ?? chokepointsById[route.to];
       if (!a || !b) continue;
 
       const rawPts: [number, number][] =
@@ -395,7 +416,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         route,
         worldPts,
         segments: [{ pts: worldPts, color: WATERWAY_HEX }],
-        displayName: getRouteDisplayName(route, settlementsById, era),
+        displayName: getRouteDisplayName(route, settlementsById, era, chokepointsById),
         ...anchor,
         ...bounds,
       });
@@ -404,8 +425,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // Second pass: land roads (gently offset onto riverbank where overlapping their twin waterway)
     for (const route of routes) {
       if (route.routeType === 'river_way') continue;
-      const a = settlementsById[route.from];
-      const b = settlementsById[route.to];
+      const a = settlementsById[route.from] ?? chokepointsById[route.from];
+      const b = settlementsById[route.to] ?? chokepointsById[route.to];
       if (!a || !b) continue;
 
       const rawPts: [number, number][] =
@@ -500,18 +521,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         route,
         worldPts,
         segments,
-        displayName: getRouteDisplayName(route, settlementsById, era),
+        displayName: getRouteDisplayName(route, settlementsById, era, chokepointsById),
         ...anchor,
         ...bounds,
       });
     }
 
     return items;
-  }, [routes, routePaths, settlementsById, dem, config, era]);
+  }, [routes, routePaths, settlementsById, chokepointsById, dem, config, era]);
 
-  // Coastline-clipped rivers pre-projected to world coordinates
+  // Coastline-clipped rivers pre-projected to world coordinates (canals filtered by active era)
   const clippedRivers = useMemo<ClippedRiverRenderItem[]>(() => {
-    const rawRivers = getActiveRivers(config.usePaleoGeography);
+    const rawRivers = getActiveRivers(config.usePaleoGeography, era);
     const mask = dem.hdVisual ?? dem;
     const isLandAt = (lon: number, lat: number) => {
       const [gx, gy] = lonLatToGrid(lon, lat, mask.width, mask.height, dem.bounds);
@@ -589,7 +610,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
       return { river, worldRuns, anchors, shortLabel, isTrunk, isSecondary };
     });
-  }, [config.usePaleoGeography, dem]);
+  }, [config.usePaleoGeography, era, dem]);
 
   const coastWorldPts = useMemo<[number, number][]>(() => {
     return getCoastlinePoints(config.usePaleoGeography).map(([lon, lat]) =>
@@ -817,6 +838,25 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   }, [dem, profileLat]);
 
   // Always-fresh scene snapshot ref so rAF render & pointer hit-tests never hold stale closures
+  const fordHighlightRuns = useMemo(() => {
+    if (toolMode !== 'add_chokepoint') return null;
+    const rivers = getActiveRivers(config.usePaleoGeography, era);
+    const suitable: [number, number][][] = [];
+    const unsuitable: [number, number][][] = [];
+    for (const rv of rivers) {
+      if (rv.points.length < 2) continue;
+      const prof = getCachedRiverFordProfile(rv, dem, config.usePaleoGeography);
+      if (prof.maxWidthM < FORD_REQUIRED_WIDTH_M) continue;
+      for (const run of prof.suitableRuns) {
+        if (run.length >= 2) suitable.push(run.map(([lo, la]) => lonLatToWorld(lo, la)));
+      }
+      for (const u of prof.unsuitableWideRuns) {
+        if (u.coords.length >= 2) unsuitable.push(u.coords.map(([lo, la]) => lonLatToWorld(lo, la)));
+      }
+    }
+    return { suitable, unsuitable };
+  }, [toolMode, dem, config.usePaleoGeography, era]);
+
   const scenePropsRef = useRef({
     dem,
     voronoi,
@@ -828,6 +868,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     batchedPaths,
     factionLabels,
     geoRegionLabels,
+    fordHighlightRuns,
     era,
     config,
     layers,
@@ -850,6 +891,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     batchedPaths,
     factionLabels,
     geoRegionLabels,
+    fordHighlightRuns,
     era,
     config,
     layers,
@@ -894,6 +936,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       hoveredRouteId: hoveredRouteIdRef.current,
       hoveredWaterFeature: hoveredWaterFeatureRef.current,
       placementPreview: placementPreviewRef.current,
+      fordHighlightRuns: s.fordHighlightRuns,
       routeProfileProbe: s.routeProfileProbe,
       showProfile: s.showProfile,
       profileLat: s.profileLat,
@@ -933,30 +976,38 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     // 1. Hardware GPU viewport-space pass (WebGPU or WebGL2, 1-tap pre-baked bicubic DEM + crisp Voronoi)
     if (gpuRendererRef.current) {
-      gpuRendererRef.current.render({
-        viewportW: cam.width,
-        viewportH: cam.height,
-        dpr,
-        panX: cam.panX,
-        panY: cam.panY,
-        scale,
-        worldW: WORLD_W,
-        worldH: WORLD_H,
-        renderMode: s.renderMode,
-        showSettlements: s.layers.settlements,
-        showRivers: s.layers.rivers,
-        showContours: s.layers.contours,
-        zoom: cam.zoom,
-        config: s.config,
-        hasSelectedSettlement: s.selected?.kind === 'settlement',
-        hasSelectedFaction: s.selected?.kind === 'faction',
-        hasSelectedRegion: s.selected?.kind === 'geoRegion',
-      });
+      try {
+        gpuRendererRef.current.render({
+          viewportW: cam.width,
+          viewportH: cam.height,
+          dpr,
+          panX: cam.panX,
+          panY: cam.panY,
+          scale,
+          worldW: WORLD_W,
+          worldH: WORLD_H,
+          renderMode: s.renderMode,
+          showSettlements: s.layers.settlements,
+          showRivers: s.layers.rivers,
+          showContours: s.layers.contours,
+          zoom: cam.zoom,
+          config: s.config,
+          hasSelectedSettlement: s.selected?.kind === 'settlement',
+          hasSelectedFaction: s.selected?.kind === 'faction',
+          hasSelectedRegion: s.selected?.kind === 'geoRegion',
+        });
+      } catch {
+        // Ignore transient GPU context/swapchain error
+      }
     }
 
     // 2. Full-Retina viewport-space 2D Path2D-batched & Sprite-Atlas overlay pass (<1ms)
     if (vectorCanvasRef.current) {
-      drawVectorOverlay(vectorCanvasRef.current, buildVectorSceneState());
+      try {
+        drawVectorOverlay(vectorCanvasRef.current, buildVectorSceneState());
+      } catch (err) {
+        console.error('[MapCanvas] drawVectorOverlay error:', err);
+      }
     }
 
     // 3. Direct DOM update for zoom % label (0 React re-renders across entire 100%-800% range)
@@ -1013,15 +1064,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       activeRenderer = renderer;
       gpuRendererRef.current = renderer;
 
-      renderer.init().then((backend) => {
-        if (cancelled || activeRenderer !== renderer) return;
-        if (backend === 'none') return;
-        const s = scenePropsRef.current;
-        renderer.uploadDEM(s.dem);
-        renderer.uploadVoronoiGrid(s.voronoi, s.settlements, s.era);
-        renderer.uploadPalette(s.settlements, s.era, s.selected);
-        scheduleFrame();
-      });
+      renderer
+        .init()
+        .then((backend) => {
+          if (cancelled || activeRenderer !== renderer) return;
+          if (backend === 'none') return;
+          const s = scenePropsRef.current;
+          renderer.uploadDEM(s.dem);
+          renderer.uploadVoronoiGrid(s.voronoi, s.settlements, s.era);
+          renderer.uploadPalette(s.settlements, s.era, s.selected);
+          scheduleFrame();
+        })
+        .catch(() => {
+          // Keep 2D vector overlay responsive even if GPU backend init fails
+          scheduleFrame();
+        });
     };
 
     mountRenderer();
@@ -1234,12 +1291,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         if (toolMode === 'add_settlement') {
           onAddSettlement(lon, lat);
         } else {
-          const snap = snapScreenToVisibleWaterway(sx, sy, buildVectorSceneState(), 14);
+          const scene = buildVectorSceneState();
+          const pxPerKm = (cameraRef.current.baseScale * cameraRef.current.zoom) / 2.2;
+          const snapDistKm = Math.max(12, Math.min(26, 16 / Math.max(0.4, pxPerKm)));
+          const riverEval = evaluateNearestRiverFordSuitability(
+            lon,
+            lat,
+            dem,
+            config.usePaleoGeography,
+            snapDistKm
+          );
+          const waterSnap = snapScreenToVisibleWaterway(sx, sy, scene, 14);
           placementPreviewRef.current = null;
-          if (snap) {
+          if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
             onAddChokepoint(
-              Number(snap.lon.toFixed(4)),
-              Number(snap.lat.toFixed(4)),
+              Number(riverEval.snappedLon.toFixed(4)),
+              Number(riverEval.snappedLat.toFixed(4)),
+              'river_ford'
+            );
+          } else if (waterSnap) {
+            onAddChokepoint(
+              Number(waterSnap.lon.toFixed(4)),
+              Number(waterSnap.lat.toFixed(4)),
               'river_ford'
             );
           } else {
@@ -1286,6 +1359,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
 
       if (topHit.kind === 'chokepoint') {
+        if (toolMode === 'connect_route') {
+          if (!connectStartId) {
+            setConnectStartId(topHit.id);
+            onSelect({ kind: 'chokepoint', id: topHit.id });
+          } else if (connectStartId === topHit.id) {
+            setConnectStartId(null);
+          } else {
+            onToggleRoute(connectStartId, topHit.id);
+            setConnectStartId(null);
+          }
+          return;
+        }
         onSelect({ kind: 'chokepoint', id: topHit.id });
         if (toolMode === 'select' && !isPresetHistoricalChokepoint(topHit.id)) {
           dragStateRef.current = {
@@ -1375,11 +1460,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       if (drag.type === 'settlement' && drag.id && !isPresetHistoricalSettlement(drag.id)) {
         const clampedLon = Math.max(CHINA_BOUNDS.lonMin + 0.2, Math.min(CHINA_BOUNDS.lonMax - 0.2, lon));
         const clampedLat = Math.max(CHINA_BOUNDS.latMin + 0.2, Math.min(CHINA_BOUNDS.latMax - 0.2, lat));
+        const nextLon = Number(clampedLon.toFixed(3));
+        const nextLat = Number(clampedLat.toFixed(3));
+        drag.lastLon = nextLon;
+        drag.lastLat = nextLat;
         pendingDragMoveRef.current = {
           type: 'settlement',
           id: drag.id,
-          lon: Number(clampedLon.toFixed(3)),
-          lat: Number(clampedLat.toFixed(3)),
+          lon: nextLon,
+          lat: nextLat,
         };
       } else if (drag.type === 'chokepoint' && drag.id && !isPresetHistoricalChokepoint(drag.id)) {
         const draggedCp = chokepoints.find((c) => c.id === drag.id);
@@ -1387,21 +1476,29 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           // 津渡不可自由拖拽，只能沿连通水路航道曲线平滑滑动
           const snapped = projectPointToWaterways(lon, lat, routes, routePaths);
           if (snapped) {
+            const nextLon = Number(snapped.lon.toFixed(4));
+            const nextLat = Number(snapped.lat.toFixed(4));
+            drag.lastLon = nextLon;
+            drag.lastLat = nextLat;
             pendingDragMoveRef.current = {
               type: 'chokepoint',
               id: drag.id,
-              lon: Number(snapped.lon.toFixed(4)),
-              lat: Number(snapped.lat.toFixed(4)),
+              lon: nextLon,
+              lat: nextLat,
             };
           }
         } else {
           const clampedLon = Math.max(CHINA_BOUNDS.lonMin + 0.2, Math.min(CHINA_BOUNDS.lonMax - 0.2, lon));
           const clampedLat = Math.max(CHINA_BOUNDS.latMin + 0.2, Math.min(CHINA_BOUNDS.latMax - 0.2, lat));
+          const nextLon = Number(clampedLon.toFixed(3));
+          const nextLat = Number(clampedLat.toFixed(3));
+          drag.lastLon = nextLon;
+          drag.lastLat = nextLat;
           pendingDragMoveRef.current = {
             type: 'chokepoint',
             id: drag.id,
-            lon: Number(clampedLon.toFixed(3)),
-            lat: Number(clampedLat.toFixed(3)),
+            lon: nextLon,
+            lat: nextLat,
           };
         }
       }
@@ -1476,10 +1573,45 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             lat >= CHINA_BOUNDS.latMin &&
             lat <= CHINA_BOUNDS.latMax;
           if (inBounds) {
+            const pxPerKm = (cameraRef.current.baseScale * cameraRef.current.zoom) / 2.2;
+            const snapDistKm = Math.max(12, Math.min(26, 16 / Math.max(0.4, pxPerKm)));
+            const riverEval = evaluateNearestRiverFordSuitability(
+              lon,
+              lat,
+              dem,
+              config.usePaleoGeography,
+              snapDistKm
+            );
             const snap = snapScreenToVisibleWaterway(sx, sy, scene, 14);
-            placementPreviewRef.current = snap
-              ? { wx: snap.wx, wy: snap.wy, kind: 'river_ford' }
-              : { wx, wy, kind: 'mountain_pass' };
+            if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
+              const [rwx, rwy] = lonLatToWorld(riverEval.snappedLon, riverEval.snappedLat);
+              placementPreviewRef.current = {
+                wx: rwx,
+                wy: rwy,
+                kind: 'river_ford',
+                widthM: riverEval.estimatedWidthM,
+                riverName: riverEval.river.name,
+                blockedReason:
+                  riverEval.suitability === 'suitable'
+                    ? undefined
+                    : getFordSuitabilityLabel(riverEval.suitability),
+              };
+            } else if (snap) {
+              placementPreviewRef.current = {
+                wx: snap.wx,
+                wy: snap.wy,
+                kind: 'river_ford',
+                widthM: riverEval?.estimatedWidthM,
+                riverName: riverEval?.river.name,
+              };
+            } else {
+              placementPreviewRef.current = {
+                wx,
+                wy,
+                kind: 'mountain_pass',
+                widthM: riverEval ? riverEval.estimatedWidthM : undefined,
+              };
+            }
           } else {
             placementPreviewRef.current = null;
           }
@@ -1555,6 +1687,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     }
     const drag = dragStateRef.current;
+    if (
+      (drag.type === 'settlement' || drag.type === 'chokepoint') &&
+      drag.id &&
+      drag.moved &&
+      onFinishMoveNode
+    ) {
+      const finalLon = pending ? pending.lon : drag.lastLon;
+      const finalLat = pending ? pending.lat : drag.lastLat;
+      if (finalLon !== undefined && finalLat !== undefined) {
+        onFinishMoveNode(drag.type, drag.id, finalLon, finalLat);
+      }
+    }
+    drag.lastLon = undefined;
+    drag.lastLat = undefined;
     isInteractingRef.current = false;
     if (containerRef.current && drag.type === 'pan') {
       const overInteractive = !drag.moved && Boolean(drag.pendingClickHits?.length);
@@ -1949,11 +2095,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       {toolMode !== 'select' && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 bg-[#111822]/95 border border-[#D99B26]/50 rounded-md text-xs text-[#F5D38E] shadow-lg pointer-events-none">
           {toolMode === 'add_settlement' && '点击陆地任意位置添加新城池，Voronoi 疆域将实时重算'}
-          {toolMode === 'add_chokepoint' && '点击水路航道自动吸附放置津渡，点击其余陆地位置放置关隘'}
+          {toolMode === 'add_chokepoint' &&
+            '青绿高亮为宽河宜渡段（点击放置津渡），红虚线为急流/峡谷/沼泽不宜建渡，其余陆地放置关隘'}
           {toolMode === 'connect_route' &&
             (connectStartId
-              ? `已选「${settlementsById[connectStartId] ? getSettlementDisplayName(settlementsById[connectStartId], era) : ''}」：请点击绿环标出的相邻辖区城池建路/断路（禁止跨区直连）`
-              : '点击起点城池：按 SLG 拓扑规范，仅支持相邻辖区之间自动沿真实地形寻路建道')}
+              ? `已选「${getGraphNodeDisplayName(connectStartId, settlementsById, chokepointsById, era)}」：请点击绿环标出的城池 / 关隘 / 津渡建路或断路（大河阻隔须经津渡分段）`
+              : '点击起点城池、关隘或津渡：支持相邻节点沿真实地形寻路建道，跨大河陆路须经津渡')}
         </div>
       )}
 

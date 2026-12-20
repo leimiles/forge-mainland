@@ -4,6 +4,7 @@ import {
   ERA_ACTIVE_FACTIONS,
   FACTIONS,
   getChokepointFaction,
+  getGraphNodeDisplayName,
   getRouteDisplayName,
   getSettlementDisplayName,
 } from '../data/warringStatesData';
@@ -127,20 +128,22 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
   const filteredRoutes = useMemo(() => {
     const q = query.trim().toLowerCase();
     return routes.filter((r) => {
-      const a = settlementsById[r.from];
-      const b = settlementsById[r.to];
+      const a = settlementsById[r.from] ?? chokepointsById[r.from];
+      const b = settlementsById[r.to] ?? chokepointsById[r.to];
       if (!a || !b) return false;
       if (!q) return true;
+      const aName = getGraphNodeDisplayName(r.from, settlementsById, chokepointsById, era);
+      const bName = getGraphNodeDisplayName(r.to, settlementsById, chokepointsById, era);
       return (
-        getRouteDisplayName(r, settlementsById, era).toLowerCase().includes(q) ||
-        getSettlementDisplayName(a, era).toLowerCase().includes(q) ||
-        getSettlementDisplayName(b, era).toLowerCase().includes(q) ||
+        getRouteDisplayName(r, settlementsById, era, chokepointsById).toLowerCase().includes(q) ||
+        aName.toLowerCase().includes(q) ||
+        bName.toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         b.name.toLowerCase().includes(q) ||
         (r.note || '').toLowerCase().includes(q)
       );
     });
-  }, [routes, query, settlementsById, era]);
+  }, [routes, query, settlementsById, chokepointsById, era]);
 
   return (
     <div className="flex-1 h-full flex flex-col overflow-hidden bg-[#0B1117]">
@@ -290,21 +293,24 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   const isFord = cp.kind === 'river_ford';
                   const cpFactionId = getChokepointFaction(cp, era);
                   const cpFaction = cpFactionId === 'neutral' ? null : FACTIONS[cpFactionId];
-                  let routeLabel = '未绑定';
-                  if (isFord) {
-                    const locked = getLockedWaterwaysForFord(cp, routes, routePaths);
-                    routeLabel =
-                      locked.length > 0
-                        ? locked.map((r) => getRouteDisplayName(r, settlementsById, era)).join('、')
-                        : '未贴合水道';
-                  } else {
-                    const boundRoute = routes.find((r) => r.id === cp.controlsRouteId);
-                    const fromS = boundRoute ? settlementsById[boundRoute.from] : undefined;
-                    const toS = boundRoute ? settlementsById[boundRoute.to] : undefined;
-                    routeLabel = boundRoute
-                      ? `${getRouteDisplayName(boundRoute, settlementsById, era)}（${fromS ? getSettlementDisplayName(fromS, era) : ''} ⇄ ${toS ? getSettlementDisplayName(toS, era) : ''}）`
-                      : '未绑定';
+                  const connected = routes.filter((r) => r.from === cp.id || r.to === cp.id);
+                  const locked = isFord ? getLockedWaterwaysForFord(cp, routes, routePaths) : [];
+                  const combinedLabels: string[] = [];
+                  if (connected.length > 0) {
+                    combinedLabels.push(
+                      connected
+                        .map((r) => getRouteDisplayName(r, settlementsById, era, chokepointsById))
+                        .join('、')
+                    );
                   }
+                  if (locked.length > 0) {
+                    combinedLabels.push(
+                      `锁控水路：${locked
+                        .map((r) => getRouteDisplayName(r, settlementsById, era, chokepointsById))
+                        .join('、')}`
+                    );
+                  }
+                  const routeLabel = combinedLabels.length > 0 ? combinedLabels.join(' · ') : '未连线';
                   const tier: ChokepointTier = cp.tier ?? 'medium';
                   const tierLabel = tier === 'large' ? '大型' : tier === 'medium' ? '中型' : '小型';
                   const tierColor =
@@ -361,9 +367,9 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
               <thead>
                 <tr className="bg-[#0E151E] border-b border-[#202B3A] text-[#8B9BB0]">
                   <th className="py-2.5 px-3.5 font-medium">通道名称</th>
-                  <th className="py-2.5 px-3 font-medium">起止城池</th>
+                  <th className="py-2.5 px-3 font-medium">起止节点</th>
                   <th className="py-2.5 px-3 font-medium">类型 / 依据</th>
-                  <th className="py-2.5 px-3 font-medium">途经关隘</th>
+                  <th className="py-2.5 px-3 font-medium">关联津渡 / 卡口</th>
                   <th className="py-2.5 px-3 font-medium text-right">测地距离</th>
                   <th className="py-2.5 px-3 font-medium text-right">通行指数</th>
                   <th className="py-2.5 px-3 font-medium text-right">最高海拔</th>
@@ -373,18 +379,28 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
               </thead>
               <tbody className="divide-y divide-[#1B2432]">
                 {filteredRoutes.map((r) => {
-                  const a = settlementsById[r.from];
-                  const b = settlementsById[r.to];
-                  const m = computeRouteMetrics(r, settlementsById, dem, config, routePaths[r.id]);
-                  const routeName = getRouteDisplayName(r, settlementsById, era);
+                  const aName = getGraphNodeDisplayName(r.from, settlementsById, chokepointsById, era);
+                  const bName = getGraphNodeDisplayName(r.to, settlementsById, chokepointsById, era);
+                  const m = computeRouteMetrics(
+                    r,
+                    settlementsById,
+                    dem,
+                    config,
+                    routePaths[r.id],
+                    chokepointsById
+                  );
+                  const routeName = getRouteDisplayName(r, settlementsById, era, chokepointsById);
                   const cpNames =
                     r.routeType === 'river_way'
                       ? getFordsLockingWaterway(r.id, chokepoints, routePaths)
                           .map((cp) => cp.name)
                           .join('、')
-                      : r.chokepointIds
-                          .map((cid) => chokepointsById[cid]?.name)
-                          .filter(Boolean)
+                      : [
+                          chokepointsById[r.from]?.name,
+                          chokepointsById[r.to]?.name,
+                          ...r.chokepointIds.map((cid) => chokepointsById[cid]?.name),
+                        ]
+                          .filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx)
                           .join('、');
                   return (
                     <tr
@@ -398,8 +414,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-[#CBD5E1]">
-                        {a ? getSettlementDisplayName(a, era) : ''} ⇄{' '}
-                        {b ? getSettlementDisplayName(b, era) : ''}
+                        {aName} ⇄ {bName}
                       </td>
                       <td className="py-2.5 px-3 text-[#94A3B8]">
                         <span>

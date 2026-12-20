@@ -1,5 +1,5 @@
 import { CHINA_BOUNDS, MARSH_ZONES, MOUNTAIN_RIDGES, RIVERS } from '../data/warringStatesData';
-import { DEMGrid, GeoBounds, LinearFeature } from '../types/mapTypes';
+import { DEMGrid, EraId, GeoBounds, LinearFeature } from '../types/mapTypes';
 
 export const DEM_WIDTH = 300;
 export const DEM_HEIGHT = 236;
@@ -202,10 +202,11 @@ export function lonLatToGrid(
   return [gx, gy];
 }
 
-export function getActiveRivers(usePaleoGeography: boolean): LinearFeature[] {
+export function getActiveRivers(usePaleoGeography: boolean, era?: EraId): LinearFeature[] {
   return RIVERS.filter((r) => {
     if (usePaleoGeography && r.modernOnly) return false;
     if (!usePaleoGeography && r.paleoOnly) return false;
+    if (era && r.activeEras && !r.activeEras.includes(era)) return false;
     return true;
   });
 }

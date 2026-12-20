@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Download, Upload } from 'lucide-react';
+import { BookOpen, Check, Copy, Download, Upload } from 'lucide-react';
+import { HISTORICAL_AND_GEO_SOURCES } from '../data/factionEraProfiles';
 import { GEO_REGIONS } from '../data/warringStatesData';
 import {
   buildEngineRuntimeJSON,
@@ -65,6 +66,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   const [geoScope, setGeoScope] = useState<'all' | GeoRegionId>('all');
   const [geoFilter, setGeoFilter] = useState<GeoFilterKey>('all');
   const [showFullPreview, setShowFullPreview] = useState(false);
+  const [showSources, setShowSources] = useState(false);
   const [copied, setCopied] = useState(false);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -116,8 +118,8 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
 
   const rasterManifest = useMemo(() => {
     if (activeFormat !== 'raster_regions') return null;
-    return buildGeoRegionRasterManifest(settlements, routes, dem, voronoi, era, config);
-  }, [activeFormat, settlements, routes, dem, voronoi, era, config]);
+    return buildGeoRegionRasterManifest(settlements, routes, dem, voronoi, era, config, chokepoints);
+  }, [activeFormat, settlements, chokepoints, routes, dem, voronoi, era, config]);
 
   const provincePngUrl = useMemo(() => {
     if (activeFormat !== 'paradox') return '';
@@ -152,7 +154,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
       );
     }
     if (activeFormat === 'paradox' && paradoxData) {
-      return `# 1. definition.csv (行省/城池 RGB 映射表，含所属地理区块)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (水陆双通道与关隘正式命名邻接表)\n${paradoxData.adjacenciesCsv}`;
+      return `# 1. definition.csv (行省/城池 RGB 映射表，含所属地理区块)\n${paradoxData.definitionCsv}\n\n# 2. adjacencies.csv (水陆双通道与统一城池/关隘/津渡节点邻接表；城池用数字省ID，关津用节点ID)\n${paradoxData.adjacenciesCsv}`;
     }
     if (activeFormat === 'engine' && engineRuntime) {
       return JSON.stringify(engineRuntime, null, 2);
@@ -231,25 +233,25 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     {
       key: 'geojson',
       title: '全量 GeoJSON 主数据',
-      subtitle: '含城池、关隘、水陆双通道（带逐段阻力）、辖区面、河山古泽、当期势力考据与 12 大地理区块详述',
+      subtitle: '含统一城池/关隘/津渡拓扑、水陆双通道（带逐段阻力）、辖区面、河宽宜渡水文、湖泽山脉与 12 大地理区块',
       filename: `warring_states_${era}_master.geojson`,
     },
     {
       key: 'raster_regions',
       title: '地理区块与高清栅格包',
-      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图、引擎阻力灰度图、DEM 海拔图，以及当期势力与 12 大地理区块清单`,
+      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图（含湖泽阻断）、引擎阻力灰度图、DEM 海拔图，以及势力与 12 大地理区块清单`,
       filename: 'manifest.json + 3×PNG',
     },
     {
       key: 'engine',
       title: 'SLG 引擎运行时拓扑',
-      subtitle: '供 Unity / Unreal / Godot 读取的完整图结构，含当期势力档案、地理大区、通道难度与自然河山坐标',
+      subtitle: '供 Unity / Unreal / Godot 读取的完整图结构，含统一城/关/津节点、双通道难度、河宽宜渡与湖泽水系坐标',
       filename: `slg_runtime_topology_${era}.json`,
     },
     {
       key: 'paradox',
       title: 'Paradox 风格（P 社管线）',
-      subtitle: 'provinces.png RGB 索引位图 + 含地理区块的 definition.csv + 含水陆通道命名的 adjacencies.csv',
+      subtitle: 'provinces.png RGB 索引位图 + 含地理区块的 definition.csv + 含关津节点的 adjacencies.csv',
       filename: 'definition.csv + adjacencies.csv + PNG',
     },
   ];
@@ -257,7 +259,7 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
   const geoFilters: [GeoFilterKey, string][] = [
     ['all', '全部要素'],
     ['settlement', '城池'],
-    ['chokepoint', '关隘'],
+    ['chokepoint', '关隘津渡'],
     ['route', '通道'],
     ['territory', '疆域面'],
     ['river', '河道'],
@@ -377,6 +379,18 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
             </span>
             <button
               type="button"
+              onClick={() => setShowSources((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showSources
+                  ? 'bg-[#223145] border-[#D99B26]/60 text-[#F5D38E]'
+                  : 'bg-[#182230] hover:bg-[#223145] border-[#2A384A] text-[#CBD5E1]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>史料与数据源考据</span>
+            </button>
+            <button
+              type="button"
               onClick={handleCopy}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -398,12 +412,42 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
           </div>
         </div>
 
+        {/* Collapsible Historical & Geospatial Sources Provenance Drawer */}
+        {showSources && (
+          <div className="px-5 py-3.5 bg-[#0D141D] border-b border-[#202B3A] grid grid-cols-2 gap-4 text-[11px] leading-relaxed shrink-0">
+            <div className="space-y-1.5">
+              <div className="font-semibold text-[#F5D38E]">传世史料与历史地理图集</div>
+              <ul className="space-y-1 text-[#CBD5E1]">
+                {HISTORICAL_AND_GEO_SOURCES.historical_texts.map((item) => (
+                  <li key={item}>· {item}</li>
+                ))}
+                {HISTORICAL_AND_GEO_SOURCES.historical_geography_atlases.map((item) => (
+                  <li key={item}>· {item}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-1.5">
+              <div className="font-semibold text-[#7DD3FC]">真实地理数据源与建模边界说明</div>
+              <ul className="space-y-1 text-[#CBD5E1]">
+                {HISTORICAL_AND_GEO_SOURCES.geospatial_and_dem_sources.map((item) => (
+                  <li key={item}>· {item}</li>
+                ))}
+                {HISTORICAL_AND_GEO_SOURCES.modeling_notes.map((item) => (
+                  <li key={item} className="text-[#94A3B8]">
+                    · {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+
         {/* GeoJSON Feature Count Summary Bar */}
         {activeFormat === 'geojson' && masterGeoJSON && (
           <div className="px-5 py-2 bg-[#0C121A] border-b border-[#1D2735] flex items-center gap-2 text-[11px] text-[#8B9BB0] font-mono tabular-nums overflow-x-auto shrink-0">
             <span>城池 {masterGeoJSON.metadata.counts.settlements}</span>
             <span aria-hidden="true">·</span>
-            <span>关隘 {masterGeoJSON.metadata.counts.chokepoints}</span>
+            <span>关隘津渡 {masterGeoJSON.metadata.counts.chokepoints}</span>
             <span aria-hidden="true">·</span>
             <span>水陆通道 {masterGeoJSON.metadata.counts.routes}</span>
             <span aria-hidden="true">·</span>

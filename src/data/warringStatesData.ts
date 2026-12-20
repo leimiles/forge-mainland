@@ -7,6 +7,7 @@ import {
   GeoBounds,
   GeoRegionId,
   GeoRegionInfo,
+  GraphNodeInfo,
   HydraulicLandmark,
   LinearFeature,
   MarshZone,
@@ -314,15 +315,15 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_xianyang',
     name: '咸阳',
-    nameByEra: { pingwang_dongqian: '丰镐', sanjia_fenjin: '丰镐', zhanguo_qixiong: '咸阳' },
-    modernRef: '陕西咸阳东北（宗周丰镐故地）',
+    nameByEra: { pingwang_dongqian: '丰镐', sanjia_fenjin: '泾阳', zhanguo_qixiong: '咸阳' },
+    modernRef: '陕西咸阳东北（宗周丰镐 / 秦泾阳故地）',
     lon: 108.76,
     lat: 34.41,
     tier: 'mega',
     voronoiWeight: 1.32,
     factionByEra: { pingwang_dongqian: 'yiqu', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     provinceRgb: [94, 114, 140],
-    note: '西周丰镐宗周故地，前771年犬戎破镐京占据关中东段，秦文公东伐收复；前350年秦孝公商鞅筑咸阳迁都，统御关中盆地。',
+    note: '西周丰镐宗周故地，前771年犬戎破镐京占据关中东段，秦文公东伐收复；战国初秦居泾阳—雍城一线（前383年迁栎阳），前350年秦孝公商鞅筑咸阳迁都。',
   },
   {
     id: 'city_yongcheng',
@@ -358,9 +359,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 33.07,
     tier: 'large',
     voronoiWeight: 1.08,
-    factionByEra: { pingwang_dongqian: 'shu', sanjia_fenjin: 'shu', zhanguo_qixiong: 'qin' },
+    factionByEra: { pingwang_dongqian: 'shu', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
     provinceRgb: [78, 146, 134],
-    note: '夹于秦岭与大巴山之间的盆地咽喉（春秋战国前期称南郑），为秦蜀反复争夺之要地，前312年秦置汉中郡。',
+    note: '秦岭与大巴山之间的盆地咽喉（先秦称南郑），东周初为褒国故地与秦蜀交界，前451年秦筑南郑、前387年一度为蜀所夺，前312年秦复取并置汉中郡。',
   },
   {
     id: 'city_chengdu',
@@ -468,7 +469,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
   {
     id: 'city_daliang',
     name: '大梁',
-    nameByEra: { pingwang_dongqian: '启封', sanjia_fenjin: '大梁', zhanguo_qixiong: '大梁' },
+    nameByEra: { pingwang_dongqian: '启封', sanjia_fenjin: '浚仪', zhanguo_qixiong: '大梁' },
     modernRef: '河南开封（古启封 / 浚仪）',
     lon: 114.35,
     lat: 34.79,
@@ -476,7 +477,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.15,
     factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
     provinceRgb: [108, 84, 158],
-    note: '古启封、浚仪之地，东周初属郑国（郑庄公置启封）；战国魏惠王迁都大梁，开鸿沟连通济、淮水系，成中原漕运枢纽。',
+    note: '古启封、浚仪之地，东周初属郑国（郑庄公置启封）；前361年魏惠王迁都大梁，翌年开鸿沟连通济、淮水系，成中原漕运枢纽。',
   },
   {
     id: 'city_yewang',
@@ -487,9 +488,9 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 35.09,
     tier: 'small',
     voronoiWeight: 0.86,
-    factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
+    factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'han', zhanguo_qixiong: 'qin' },
     provinceRgb: [148, 122, 198],
-    note: '太行南麓河内重镇，平王东迁初尚属周王畿温、原之地，后入晋魏；前262年秦将白起攻拔野王直接引发长平之战。',
+    note: '太行南麓河内重镇，平王东迁初尚属周王畿温、原之地，三家分晋后入韩成为韩国本土通往太行上党郡的唯一走廊；前262年秦将白起攻拔野王直接引发长平之战。',
   },
   {
     id: 'city_zhaoge',
@@ -681,16 +682,16 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     lat: 35.58,
     tier: 'medium',
     voronoiWeight: 1.02,
-    factionByEra: { pingwang_dongqian: 'dongyi', sanjia_fenjin: 'qi', zhanguo_qixiong: 'qi' },
+    factionByEra: { pingwang_dongqian: 'dongyi', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qi' },
     provinceRgb: [64, 142, 104],
-    note: '东周初为东夷古国莒国都城，前431年灭于楚、后并入齐，成齐南重镇，南屏穆陵关与沂蒙丘陵。',
+    note: '东周初为东夷古国莒国都城，前431年楚简王灭莒归楚（前403年犹属楚），约前380年代转归田齐，成齐南重镇。',
   },
 
   // 楚国、陈国、淮夷与吴越
   {
     id: 'city_yingdu',
     name: '郢都',
-    nameByEra: { pingwang_dongqian: '郢邑', sanjia_fenjin: '郢都', zhanguo_qixiong: '江陵' },
+    nameByEra: { pingwang_dongqian: '古郢', sanjia_fenjin: '郢都', zhanguo_qixiong: '江陵' },
     modernRef: '湖北荆州纪南城',
     lon: 112.19,
     lat: 30.42,
@@ -698,7 +699,7 @@ export const INITIAL_SETTLEMENTS: Settlement[] = [
     voronoiWeight: 1.32,
     factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
     provinceRgb: [46, 126, 142],
-    note: '东周初楚若敖尚都丹阳，前689年楚文王迁都纪南郢都后盛极四百年；前278年为白起所拔，秦置南郡治江陵。',
+    note: '东周初楚若敖尚都丹阳（尚未迁郢），前689年楚文王迁都纪南郢都后盛极四百年；前278年为白起所拔，秦置南郡治江陵。',
   },
   {
     id: 'city_wancheng',
@@ -940,7 +941,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 110.89,
     lat: 34.56,
     factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
-    controlsRouteId: 'route_xianyang_luoyi',
     note: '夹于黄河与崤山之间，“车不方轨，马不并辔”，关中东大门。',
   },
   {
@@ -952,7 +952,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 110.61,
     lat: 33.63,
     factionByEra: { pingwang_dongqian: 'neutral', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
-    controlsRouteId: 'route_xianyang_wancheng',
     note: '秦楚蓝田—丹江河谷险塞，秦出南阳必经此关。',
   },
   {
@@ -964,7 +963,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 107.09,
     lat: 34.22,
     factionByEra: { pingwang_dongqian: 'qin', sanjia_fenjin: 'qin', zhanguo_qixiong: 'qin' },
-    controlsRouteId: 'route_yongcheng_hanzhong',
     note: '翻越秦岭入汉中之陈仓故道要隘。',
   },
   {
@@ -976,7 +974,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 105.56,
     lat: 32.21,
     factionByEra: { pingwang_dongqian: 'shu', sanjia_fenjin: 'shu', zhanguo_qixiong: 'qin' },
-    controlsRouteId: 'route_hanzhong_chengdu',
     note: '金牛道（蜀道）天险，大巴山与剑门山脉唯一大军通道。',
   },
   {
@@ -988,7 +985,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 114.01,
     lat: 38.03,
     factionByEra: { pingwang_dongqian: 'beidi', sanjia_fenjin: 'zhao', zhanguo_qixiong: 'zhao' },
-    controlsRouteId: 'route_jinyang_handan',
     note: '太行八陉之一，横穿太行山脉沟通晋阳与河北平原。',
   },
   {
@@ -1000,7 +996,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 116.09,
     lat: 40.27,
     factionByEra: { pingwang_dongqian: 'yan', sanjia_fenjin: 'yan', zhanguo_qixiong: 'yan' },
-    controlsRouteId: 'route_daijun_ji',
     note: '燕山军都陉天险，扼守燕国西北与代郡走廊。',
   },
   {
@@ -1012,7 +1007,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 113.21,
     lat: 34.84,
     factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'zheng', zhanguo_qixiong: 'han' },
-    controlsRouteId: 'route_luoyi_xinzheng',
     note: '成皋虎牢天险，北临黄河、南倚嵩山余脉，洛阳东面门户。',
   },
   {
@@ -1024,7 +1018,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 110.24,
     lat: 34.81,
     factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
-    note: '黄河大拐弯浮桥要津，锁控渭—河—汾水运干线。',
+    note: '黄河大拐弯浮桥要津，沟通关中与河东并锁控渭—河—汾水运干线。',
   },
   {
     id: 'pass_maojin',
@@ -1035,7 +1029,62 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 111.244,
     lat: 34.807,
     factionByEra: { pingwang_dongqian: 'jin', sanjia_fenjin: 'wei', zhanguo_qixiong: 'qin' },
-    note: '山西平陆南古黄河战略要津，扼守渭黄洛黄河漕运干线，亦为晋南通豫西古渡口。',
+    note: '山西平陆南古黄河战略要津，扼守渭黄洛漕运干线，亦为晋南通豫西古渡口。',
+  },
+  {
+    id: 'pass_mengjin',
+    name: '孟津渡',
+    modernRef: '河南孟津东北古黄河渡口（盟津）',
+    kind: 'river_ford',
+    tier: 'large',
+    lon: 112.73,
+    lat: 34.864,
+    factionByEra: { pingwang_dongqian: 'zhou', sanjia_fenjin: 'zhou', zhanguo_qixiong: 'qin' },
+    note: '周武王会盟诸侯之盟津古渡，洛邑北渡古黄河通河内野王之第一要津。',
+  },
+  {
+    id: 'pass_yanjin',
+    name: '延津渡',
+    modernRef: '河南延津西南（宿胥口 / 酸枣渡）',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 114.198,
+    lat: 35.181,
+    factionByEra: { pingwang_dongqian: 'zheng', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
+    note: '古黄河与古济水交汇要津，连通大梁、野王与朝歌之黄河北渡枢纽。',
+  },
+  {
+    id: 'pass_baimajin',
+    name: '白马津',
+    modernRef: '河南滑县北古黄河白马渡口',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 114.677,
+    lat: 35.682,
+    factionByEra: { pingwang_dongqian: 'wey', sanjia_fenjin: 'wei', zhanguo_qixiong: 'wei' },
+    note: '春秋战国东郡白马要津，控扼朝歌与帝丘濮阳之间横渡古黄河孔道。',
+  },
+  {
+    id: 'pass_liyangjin',
+    name: '黎阳津',
+    modernRef: '河南浚县—内黄北古黄河渡口（棘津）',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 114.939,
+    lat: 36.224,
+    factionByEra: { pingwang_dongqian: 'wey', sanjia_fenjin: 'zhao', zhanguo_qixiong: 'zhao' },
+    note: '古黄河下游北流主渡口，串联邯郸、濮阳与齐西聊城之魏赵齐交界津渡。',
+  },
+  {
+    id: 'pass_pingyinjin',
+    name: '平阴津',
+    modernRef: '山东平阴西古济水渡口',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 116.35,
+    lat: 36.316,
+    factionByEra: { pingwang_dongqian: 'qi', sanjia_fenjin: 'qi', zhanguo_qixiong: 'qi' },
+    note: '春秋晋齐平阴之役渡济古津，为聊城东渡古济水通临淄、曲阜之关键津渡。',
   },
   {
     id: 'pass_minge',
@@ -1046,8 +1095,40 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 114.05,
     lat: 31.83,
     factionByEra: { pingwang_dongqian: 'neutral', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
-    controlsRouteId: 'route_chenying_yingdu',
     note: '义阳三关之一，桐柏山与大别山之间进入江汉平原之锁钥。',
+  },
+  {
+    id: 'pass_huaijin',
+    name: '下蔡津',
+    modernRef: '安徽凤台—寿县古淮水下蔡渡口（州来津）',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 116.72,
+    lat: 32.514,
+    factionByEra: { pingwang_dongqian: 'dongyi', sanjia_fenjin: 'chu', zhanguo_qixiong: 'chu' },
+    note: '春秋战国淮水中游第一要津，东周初属州来淮夷之地，后入楚，与寿春隔淮相望，扼守江淮渡淮孔道。',
+  },
+  {
+    id: 'pass_hanjin',
+    name: '汉津',
+    modernRef: '湖北襄阳—宜城汉水渡口',
+    kind: 'river_ford',
+    tier: 'large',
+    lon: 112.307,
+    lat: 31.75,
+    factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
+    note: '“汉水以为池”之核心津渡，南阳宛城南渡汉水直趋郢都之第一门户。',
+  },
+  {
+    id: 'pass_jinxiang',
+    name: '津乡渡',
+    modernRef: '湖北荆州枝江—江陵长江古渡',
+    kind: 'river_ford',
+    tier: 'medium',
+    lon: 112.206,
+    lat: 30.38,
+    factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
+    note: '楚都纪南城南临长江主渡口，由郢都南渡大江通湘南长沙之战略津渡。',
   },
   {
     id: 'pass_muling',
@@ -1058,7 +1139,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 118.67,
     lat: 36.18,
     factionByEra: { pingwang_dongqian: 'qi', sanjia_fenjin: 'qi', zhanguo_qixiong: 'qi' },
-    controlsRouteId: 'route_linzi_ju',
     note: '齐长城南线第一雄关，扼沂蒙山脉南北孔道。',
   },
   {
@@ -1070,7 +1150,7 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 110.725,
     lat: 30.976,
     factionByEra: { pingwang_dongqian: 'chu', sanjia_fenjin: 'chu', zhanguo_qixiong: 'qin' },
-    note: '楚国为防巴蜀顺江东下所建之三峡江防水塞。',
+    note: '楚国为防巴蜀顺江东下所建之三峡江防水塞与峡岸要津。',
   },
   // ---- 江南吴越跨区要津与区内水塞 ----
   {
@@ -1107,7 +1187,6 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
     lon: 120.75,
     lat: 30.98,
     factionByEra: { pingwang_dongqian: 'yue', sanjia_fenjin: 'yue', zhanguo_qixiong: 'chu' },
-    controlsRouteId: 'route_gusu_zuili_land',
     note: '太湖东岸吴越分界陆路险塞，控扼吴越古道北段。',
   },
   {
@@ -1124,24 +1203,57 @@ export const INITIAL_CHOKEPOINTS: Chokepoint[] = [
   },
 ];
 
+export function buildGraphNodesById(
+  settlements: Settlement[],
+  chokepoints: Chokepoint[],
+  era?: EraId
+): Record<string, GraphNodeInfo> {
+  const map: Record<string, GraphNodeInfo> = {};
+  for (const s of settlements) {
+    map[s.id] = {
+      id: s.id,
+      kind: 'settlement',
+      name: era ? getSettlementDisplayName(s, era) : s.name,
+      lon: s.lon,
+      lat: s.lat,
+      settlement: s,
+    };
+  }
+  for (const cp of chokepoints) {
+    map[cp.id] = {
+      id: cp.id,
+      kind: cp.kind === 'river_ford' ? 'river_ford' : 'mountain_pass',
+      name: cp.name,
+      lon: cp.lon,
+      lat: cp.lat,
+      chokepoint: cp,
+    };
+  }
+  return map;
+}
+
+export function getGraphNodeDisplayName(
+  nodeId: string,
+  settlementsById?: Record<string, Settlement>,
+  chokepointsById?: Record<string, Chokepoint>,
+  era?: EraId
+): string {
+  const st = settlementsById?.[nodeId];
+  if (st) return era ? getSettlementDisplayName(st, era) : st.name;
+  const cp = chokepointsById?.[nodeId];
+  if (cp) return cp.name;
+  return nodeId.replace(/^(city_|pass_)/, '');
+}
+
 export function getRouteDisplayName(
   route: RouteEdge,
   settlementsById?: Record<string, Settlement>,
-  era?: EraId
+  era?: EraId,
+  chokepointsById?: Record<string, Chokepoint>
 ): string {
   if (route.name && route.name.trim()) return route.name.trim();
-  const sFrom = settlementsById?.[route.from];
-  const sTo = settlementsById?.[route.to];
-  const a = sFrom
-    ? era
-      ? getSettlementDisplayName(sFrom, era)
-      : sFrom.name
-    : route.from.replace(/^city_/, '');
-  const b = sTo
-    ? era
-      ? getSettlementDisplayName(sTo, era)
-      : sTo.name
-    : route.to.replace(/^city_/, '');
+  const a = getGraphNodeDisplayName(route.from, settlementsById, chokepointsById, era);
+  const b = getGraphNodeDisplayName(route.to, settlementsById, chokepointsById, era);
   const suffix =
     route.routeType === 'river_way'
       ? '水道'
@@ -1156,43 +1268,63 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_xianyang_yongcheng', name: '渭河西道', nameSource: 'geographic', from: 'city_xianyang', to: 'city_yongcheng', routeType: 'official_road', chokepointIds: [], note: '渭水北岸西行通雍城官道' },
   { id: 'route_xianyang_yiqu', name: '泾水北道', nameSource: 'historical', from: 'city_xianyang', to: 'city_yiqu', routeType: 'official_road', chokepointIds: [], note: '循泾水北上陇东直抵义渠故城，秦直道南段先声' },
   { id: 'route_yongcheng_yiqu', name: '陇东古道', nameSource: 'geographic', from: 'city_yongcheng', to: 'city_yiqu', routeType: 'mountain_trail', chokepointIds: [], note: '由雍城翻越千陇丘陵北通义渠戎地' },
-  { id: 'route_yongcheng_hanzhong', name: '陈仓道', nameSource: 'historical', from: 'city_yongcheng', to: 'city_hanzhong', routeType: 'mountain_trail', chokepointIds: ['pass_sanguan'], note: '《史记》故道，经大散关翻越秦岭入汉中' },
+  // 陈仓道（经大散关拆分为统一节点拓扑）
+  { id: 'route_yongcheng_sanguan', name: '陈仓道北段', nameSource: 'historical', from: 'city_yongcheng', to: 'pass_sanguan', routeType: 'mountain_trail', chokepointIds: [], note: '《史记》故道北段，由雍城南出抵秦岭大散关' },
+  { id: 'route_sanguan_hanzhong', name: '陈仓道南段', nameSource: 'historical', from: 'pass_sanguan', to: 'city_hanzhong', routeType: 'mountain_trail', chokepointIds: [], note: '《史记》故道南段，自大散关翻越秦岭入汉中' },
   { id: 'route_xianyang_hanzhong', name: '褒斜道', nameSource: 'historical', from: 'city_xianyang', to: 'city_hanzhong', routeType: 'mountain_trail', chokepointIds: [], note: '《史记·河渠书》穿越秦岭主栈道' },
-  { id: 'route_hanzhong_chengdu', name: '金牛蜀道', nameSource: 'historical', from: 'city_hanzhong', to: 'city_chengdu', routeType: 'mountain_trail', chokepointIds: ['pass_jianmen'], note: '又称石牛道，经剑门关直入蜀地' },
+  // 金牛蜀道（经剑门关拆分为统一节点拓扑）
+  { id: 'route_hanzhong_jianmen', name: '金牛道北段', nameSource: 'historical', from: 'city_hanzhong', to: 'pass_jianmen', routeType: 'mountain_trail', chokepointIds: [], note: '又称石牛道北段，由汉中南越米仓—大巴山抵剑门关' },
+  { id: 'route_jianmen_chengdu', name: '金牛道南段', nameSource: 'historical', from: 'pass_jianmen', to: 'city_chengdu', routeType: 'mountain_trail', chokepointIds: [], note: '又称石牛道南段，出剑门关直入成都平原' },
 
-  // 巴蜀—三峡—江汉（水陆双通）
+  // 巴蜀—三峡—江汉（水陆双通，三峡陆道经捍关）
   { id: 'route_chengdu_jiangzhou_land', name: '巴蜀盆地驿道', nameSource: 'geographic', from: 'city_chengdu', to: 'city_jiangzhou', routeType: 'official_road', chokepointIds: [], note: '穿川中丘陵直通巴郡江州陆路' },
   { id: 'route_chengdu_jiangzhou_water', name: '岷江—川江水道', nameSource: 'historical', from: 'city_chengdu', to: 'city_jiangzhou', routeType: 'river_way', chokepointIds: [], note: '顺岷江汇长江东下巴郡水运干线' },
-  { id: 'route_jiangzhou_wujun_land', name: '巴东沿江陆道', nameSource: 'geographic', from: 'city_jiangzhou', to: 'city_wujun', routeType: 'mountain_trail', chokepointIds: [], note: '川东沿江山地古道' },
+  { id: 'route_jiangzhou_wujun_land', name: '巴东沿江陆道', nameSource: 'geographic', from: 'city_jiangzhou', to: 'city_wujun', routeType: 'mountain_trail', chokepointIds: [], note: '川东长江北岸沿江山地古道' },
   { id: 'route_jiangzhou_wujun_water', name: '川江水道', nameSource: 'historical', from: 'city_jiangzhou', to: 'city_wujun', routeType: 'river_way', chokepointIds: [], note: '巴蜀顺长江东下巫峡主航道' },
-  { id: 'route_wujun_yingdu_land', name: '三峡峡岸陆道', nameSource: 'geographic', from: 'city_wujun', to: 'city_yingdu', routeType: 'mountain_trail', chokepointIds: [], note: '三峡峭壁沿江栈道通夷陵、郢都' },
+  { id: 'route_wujun_sanxia_land', name: '三峡西段栈道', nameSource: 'geographic', from: 'city_wujun', to: 'pass_sanxia', routeType: 'mountain_trail', chokepointIds: [], note: '巫郡沿峡岸东抵楚国三峡捍关栈道' },
+  { id: 'route_sanxia_yingdu_land', name: '三峡东段陆道', nameSource: 'geographic', from: 'pass_sanxia', to: 'city_yingdu', routeType: 'mountain_trail', chokepointIds: [], note: '出捍关沿夷陵峡口东趋郢都陆路' },
   { id: 'route_wujun_yingdu_water', name: '三峡水道', nameSource: 'historical', from: 'city_wujun', to: 'city_yingdu', routeType: 'river_way', chokepointIds: [], note: '长江三峡黄金水路（秦伐楚舟师干线）' },
 
-  // 关中东出—渭黄汾漕运（水陆双通）
-  { id: 'route_xianyang_luoyi', name: '崤函古道', nameSource: 'historical', from: 'city_xianyang', to: 'city_luoyi', routeType: 'official_road', chokepointIds: ['pass_hangu'], note: '《左传》《史记》关中东出中原第一干道' },
+  // 关中东出—渭黄汾漕运（崤函古道经函谷关、蒲津官道经蒲津渡、武关道经武关）
+  { id: 'route_xianyang_hangu', name: '崤函古道西段', nameSource: 'historical', from: 'city_xianyang', to: 'pass_hangu', routeType: 'official_road', chokepointIds: [], note: '《左传》《史记》关中东出至函谷关第一干道' },
+  { id: 'route_hangu_luoyi', name: '崤函古道东段', nameSource: 'historical', from: 'pass_hangu', to: 'city_luoyi', routeType: 'official_road', chokepointIds: [], note: '出函谷关经崤山峡谷东抵周都洛邑' },
   { id: 'route_xianyang_luoyi_water', name: '渭黄洛漕道', nameSource: 'historical', from: 'city_xianyang', to: 'city_luoyi', routeType: 'river_way', chokepointIds: [], note: '渭水—黄河—洛水关东漕运干线' },
-  { id: 'route_xianyang_anyi', name: '蒲津渡官道', nameSource: 'historical', from: 'city_xianyang', to: 'city_anyi', routeType: 'official_road', chokepointIds: [], note: '经蒲津渡沟通关中与河东安邑' },
+  { id: 'route_xianyang_pujin', name: '临晋蒲津道西段', nameSource: 'historical', from: 'city_xianyang', to: 'pass_pujin', routeType: 'official_road', chokepointIds: [], note: '由关中东北抵古黄河蒲津渡口官道' },
+  { id: 'route_pujin_anyi', name: '蒲津河东官道', nameSource: 'historical', from: 'pass_pujin', to: 'city_anyi', routeType: 'official_road', chokepointIds: [], note: '东渡蒲津浮桥直入河东安邑' },
   { id: 'route_xianyang_anyi_water', name: '泛舟故道', nameSource: 'historical', from: 'city_xianyang', to: 'city_anyi', routeType: 'river_way', chokepointIds: [], note: '《左传》前647年秦晋“泛舟之役”渭—河—汾航线' },
-  { id: 'route_xianyang_wancheng', name: '武关道', nameSource: 'historical', from: 'city_xianyang', to: 'city_wancheng', routeType: 'mountain_trail', chokepointIds: ['pass_wuguan'], note: '经蓝田、武关循丹江出南阳盆地' },
+  { id: 'route_xianyang_wuguan', name: '武关道西段', nameSource: 'historical', from: 'city_xianyang', to: 'pass_wuguan', routeType: 'mountain_trail', chokepointIds: [], note: '由咸阳经蓝田商洛峡谷抵秦楚武关' },
+  { id: 'route_wuguan_wancheng', name: '武关道东段', nameSource: 'historical', from: 'pass_wuguan', to: 'city_wancheng', routeType: 'mountain_trail', chokepointIds: [], note: '出武关循丹江河谷东入南阳盆地宛城' },
   { id: 'route_hanzhong_wancheng_land', name: '汉水谷道', nameSource: 'geographic', from: 'city_hanzhong', to: 'city_wancheng', routeType: 'mountain_trail', chokepointIds: [], note: '汉水北岸谷地东通南阳陆路' },
   { id: 'route_hanzhong_wancheng_water', name: '汉水上游水道', nameSource: 'historical', from: 'city_hanzhong', to: 'city_wancheng', routeType: 'river_way', chokepointIds: [], note: '汉中顺汉水东下经淯水（白河）通南阳宛城舟运航线' },
 
   // ================= 中原与三晋 =================
-  { id: 'route_anyi_luoyi', name: '茅津古道', nameSource: 'historical', from: 'city_anyi', to: 'city_luoyi', routeType: 'official_road', chokepointIds: [], note: '经茅津渡连通河东晋南与周洛' },
+  // 茅津古道（经茅津渡跨古黄河）
+  { id: 'route_anyi_maojin', name: '茅津古道北段', nameSource: 'historical', from: 'city_anyi', to: 'pass_maojin', routeType: 'official_road', chokepointIds: [], note: '由河东安邑南下古黄河茅津渡口' },
+  { id: 'route_maojin_luoyi', name: '茅津古道南段', nameSource: 'historical', from: 'pass_maojin', to: 'city_luoyi', routeType: 'official_road', chokepointIds: [], note: '南渡茅津经陕陌直趋周都洛邑' },
   { id: 'route_anyi_luoyi_water', name: '河洛水道', nameSource: 'historical', from: 'city_anyi', to: 'city_luoyi', routeType: 'river_way', chokepointIds: [], note: '黄河晋南至洛阳段漕运' },
   { id: 'route_anyi_jiang', name: '河东汾浍官道', nameSource: 'geographic', from: 'city_anyi', to: 'city_jiang', routeType: 'official_road', chokepointIds: [], note: '晋南河东连接安邑与晋故都翼/绛之主官道' },
   { id: 'route_jiang_jinyang', name: '汾河谷道', nameSource: 'historical', from: 'city_jiang', to: 'city_jinyang', routeType: 'official_road', chokepointIds: [], note: '循汾水纵谷北通大原晋阳主干道' },
   { id: 'route_jiang_shangdang', name: '沁汾太岳山道', nameSource: 'geographic', from: 'city_jiang', to: 'city_shangdang', routeType: 'mountain_trail', chokepointIds: [], note: '由绛城越太岳山与沁水东攀上党高原' },
   { id: 'route_anyi_yewang', name: '轵关陉', nameSource: 'historical', from: 'city_anyi', to: 'city_yewang', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第一陉，穿王屋太行通河内' },
-  { id: 'route_luoyi_xinzheng', name: '虎牢郑洛道', nameSource: 'historical', from: 'city_luoyi', to: 'city_xinzheng', routeType: 'official_road', chokepointIds: ['pass_hulao'], note: '经虎牢关沟通周洛与郑韩' },
+  // 虎牢郑洛道（经虎牢关）
+  { id: 'route_luoyi_hulao', name: '郑洛道西段', nameSource: 'historical', from: 'city_luoyi', to: 'pass_hulao', routeType: 'official_road', chokepointIds: [], note: '由周都洛邑东出抵成皋虎牢关' },
+  { id: 'route_hulao_xinzheng', name: '郑洛道东段', nameSource: 'historical', from: 'pass_hulao', to: 'city_xinzheng', routeType: 'official_road', chokepointIds: [], note: '出虎牢关东南入郑韩新郑平原大道' },
   { id: 'route_luoyi_yangzhai', name: '轘辕关道', nameSource: 'historical', from: 'city_luoyi', to: 'city_yangzhai', routeType: 'mountain_trail', chokepointIds: [], note: '越嵩山轘辕关连通洛邑与韩都阳翟（古栎邑）' },
-  { id: 'route_luoyi_yewang', name: '孟津河内道', nameSource: 'historical', from: 'city_luoyi', to: 'city_yewang', routeType: 'official_road', chokepointIds: [], note: '北渡孟津通河内野王干道' },
+  // 孟津河内道（经孟津渡跨古黄河）
+  { id: 'route_luoyi_mengjin', name: '孟津渡南道', nameSource: 'historical', from: 'city_luoyi', to: 'pass_mengjin', routeType: 'official_road', chokepointIds: [], note: '由洛邑北抵盟津古渡口大道' },
+  { id: 'route_mengjin_yewang', name: '孟津河内道', nameSource: 'historical', from: 'pass_mengjin', to: 'city_yewang', routeType: 'official_road', chokepointIds: [], note: '北渡孟津直抵河内野王干道' },
   { id: 'route_luoyi_wancheng', name: '伊阙宛洛道', nameSource: 'historical', from: 'city_luoyi', to: 'city_wancheng', routeType: 'official_road', chokepointIds: [], note: '南出伊阙直下南阳宛城古道' },
   { id: 'route_yewang_shangdang', name: '太行陉', nameSource: 'historical', from: 'city_yewang', to: 'city_shangdang', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第二陉，上攀上党高原' },
-  { id: 'route_yewang_daliang', name: '河内大梁道', nameSource: 'geographic', from: 'city_yewang', to: 'city_daliang', routeType: 'official_road', chokepointIds: [], note: '黄河北岸通大梁平原官道' },
+  // 延津渡枢纽（跨古黄河 / 古济水交汇：连通野王、大梁、朝歌）
+  { id: 'route_yewang_yanjin', name: '河内延津道', nameSource: 'geographic', from: 'city_yewang', to: 'pass_yanjin', routeType: 'official_road', chokepointIds: [], note: '由黄河北岸野王东趋延津宿胥口渡口' },
+  { id: 'route_daliang_yanjin', name: '大梁延津官道', nameSource: 'historical', from: 'city_daliang', to: 'pass_yanjin', routeType: 'official_road', chokepointIds: [], note: '魏都大梁北抵延津渡口主干道' },
+  { id: 'route_yanjin_zhaoge', name: '延津朝歌官道', nameSource: 'historical', from: 'pass_yanjin', to: 'city_zhaoge', routeType: 'official_road', chokepointIds: [], note: '北渡延津直抵卫旧都朝歌中牟' },
   { id: 'route_yewang_zhaoge', name: '太行东麓河内道', nameSource: 'geographic', from: 'city_yewang', to: 'city_zhaoge', routeType: 'official_road', chokepointIds: [], note: '沿太行南东麓由河内温/野王东北通朝歌中牟' },
   { id: 'route_zhaoge_handan', name: '淇漳冀南官道', nameSource: 'geographic', from: 'city_zhaoge', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '由朝歌中牟北渡漳水直抵邯郸之太行东麓干道' },
-  { id: 'route_zhaoge_puyang', name: '淇濮卫地官道', nameSource: 'geographic', from: 'city_zhaoge', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '横贯淇水与古黄河连接卫初都朝歌与新都帝丘濮阳' },
+  // 白马津枢纽（跨古黄河：朝歌 ⇄ 白马津 ⇄ 濮阳，且衔接延津 ⇄ 濮阳）
+  { id: 'route_zhaoge_baimajin', name: '淇水白马道', nameSource: 'geographic', from: 'city_zhaoge', to: 'pass_baimajin', routeType: 'official_road', chokepointIds: [], note: '朝歌东抵古黄河白马渡口官道' },
+  { id: 'route_baimajin_puyang', name: '白马帝丘官道', nameSource: 'historical', from: 'pass_baimajin', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '东渡白马津直入卫新都帝丘濮阳' },
+  { id: 'route_yanjin_puyang', name: '延津濮阳官道', nameSource: 'geographic', from: 'pass_yanjin', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '自延津沿古黄河东岸东北通濮阳官道（免二次跨济）' },
   { id: 'route_shangdang_jinyang', name: '上党晋阳道', nameSource: 'geographic', from: 'city_shangdang', to: 'city_jinyang', routeType: 'official_road', chokepointIds: [], note: '沁潞高原北通晋阳干道' },
   { id: 'route_shangdang_handan', name: '滏口陉', nameSource: 'historical', from: 'city_shangdang', to: 'city_handan', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第四陉，上党东出邯郸' },
   { id: 'route_xinzheng_daliang', name: '郑梁官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_daliang', routeType: 'official_road', chokepointIds: [], note: '新郑至大梁中原核心官道' },
@@ -1201,61 +1333,76 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_yangzhai_chenying', name: '颍川宛丘官道', nameSource: 'geographic', from: 'city_yangzhai', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '循颍水东南通陈都宛丘（陈郢）' },
   { id: 'route_xinzheng_chenying', name: '郑陈官道', nameSource: 'geographic', from: 'city_xinzheng', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '新郑东南经许昌通宛丘陈郢' },
 
-  // 鸿沟运河—济水—古黄河水系（水陆双通）
+  // 鸿沟运河—济水—古黄河水系（水陆双通；跨河陆路经黎阳津；鸿沟系前360年魏惠王开凿，仅战国切片生效）
   { id: 'route_daliang_suiyang', name: '梁宋官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_suiyang', routeType: 'official_road', chokepointIds: [], note: '魏大梁至宋睢阳中原大道' },
-  { id: 'route_daliang_suiyang_water', name: '鸿沟运河', nameSource: 'historical', from: 'city_daliang', to: 'city_suiyang', routeType: 'river_way', chokepointIds: [], note: '《史记·河渠书》魏惠王开凿，战国中原漕运中枢' },
-  { id: 'route_daliang_puyang', name: '梁濮官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_puyang', routeType: 'official_road', chokepointIds: [], note: '大梁北渡古济水通卫都濮阳官道' },
-  { id: 'route_puyang_handan', name: '卫赵平原道', nameSource: 'geographic', from: 'city_puyang', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '濮阳北上邯郸黄淮—河北衔接干道' },
+  { id: 'route_daliang_suiyang_water', name: '鸿沟运河', nameSource: 'historical', from: 'city_daliang', to: 'city_suiyang', routeType: 'river_way', chokepointIds: [], activeEras: ['zhanguo_qixiong'], note: '《史记·河渠书》前360年魏惠王开凿，战国中原漕运中枢' },
+  { id: 'route_puyang_liyangjin', name: '卫北黎阳道', nameSource: 'geographic', from: 'city_puyang', to: 'pass_liyangjin', routeType: 'official_road', chokepointIds: [], note: '由濮阳北抵古黄河黎阳津（棘津）官道' },
+  { id: 'route_liyangjin_handan', name: '黎阳邯郸官道', nameSource: 'historical', from: 'pass_liyangjin', to: 'city_handan', routeType: 'official_road', chokepointIds: [], note: '西渡黎阳津北入赵都邯郸平原干道' },
+  { id: 'route_liyangjin_liaocheng', name: '黎阳聊城官道', nameSource: 'geographic', from: 'pass_liyangjin', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '东渡黎阳津直通齐西重镇聊城' },
   { id: 'route_puyang_liaocheng', name: '卫齐河济道', nameSource: 'geographic', from: 'city_puyang', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '濮阳东北通齐西聊城河济平原大道' },
   { id: 'route_daliang_liaocheng_water', name: '古济水漕道', nameSource: 'historical', from: 'city_daliang', to: 'city_liaocheng', routeType: 'river_way', chokepointIds: [], note: '古济水独流入海主漕运干线' },
-  { id: 'route_daliang_zhaoge', name: '延津朝歌官道', nameSource: 'geographic', from: 'city_daliang', to: 'city_zhaoge', routeType: 'official_road', chokepointIds: [], note: '由大梁北渡古黄河延津直抵朝歌中牟' },
   { id: 'route_daliang_handan_water', name: '古黄河故道航线', nameSource: 'historical', from: 'city_daliang', to: 'city_handan', routeType: 'river_way', chokepointIds: [], note: '宿胥口北流古黄河下游水运' },
   { id: 'route_suiyang_chenying', name: '宋陈官道', nameSource: 'geographic', from: 'city_suiyang', to: 'city_chenying', routeType: 'official_road', chokepointIds: [], note: '豫东平原连通睢阳与陈郢官道' },
-  { id: 'route_suiyang_chenying_water', name: '鸿沟—颍水漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_chenying', routeType: 'river_way', chokepointIds: [], note: '鸿沟南入颍水支流漕运干线' },
+  { id: 'route_suiyang_chenying_water', name: '鸿沟—颍水漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_chenying', routeType: 'river_way', chokepointIds: [], activeEras: ['zhanguo_qixiong'], note: '前360年鸿沟开凿后南入沙水、颍水支流之漕运干线' },
   { id: 'route_suiyang_qufu', name: '宋鲁官道', nameSource: 'geographic', from: 'city_suiyang', to: 'city_qufu', routeType: 'official_road', chokepointIds: [], note: '睢阳东北通鲁都曲阜大道' },
   { id: 'route_suiyang_qufu_water', name: '泗水漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_qufu', routeType: 'river_way', chokepointIds: [], note: '《尚书·禹贡》浮于淮泗达于荷' },
   { id: 'route_suiyang_shouchun', name: '淮北大道', nameSource: 'geographic', from: 'city_suiyang', to: 'city_shouchun', routeType: 'official_road', chokepointIds: [], note: '宋地南下淮南寿春陆路' },
-  { id: 'route_suiyang_shouchun_water', name: '睢淮漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_shouchun', routeType: 'river_way', chokepointIds: [], note: '鸿沟—睢水入淮南下寿春航线' },
+  { id: 'route_suiyang_shouchun_water', name: '睢淮漕道', nameSource: 'historical', from: 'city_suiyang', to: 'city_shouchun', routeType: 'river_way', chokepointIds: [], activeEras: ['zhanguo_qixiong'], note: '战国鸿沟—睢水入淮南下寿春航线' },
 
   // ================= 赵 · 燕 · 齐 =================
-  { id: 'route_jinyang_handan', name: '井陉道', nameSource: 'historical', from: 'city_jinyang', to: 'city_handan', routeType: 'mountain_trail', chokepointIds: ['pass_jingxing'], note: '太行八陉第五陉，晋阳东出河北咽喉' },
+  // 井陉道（经井陉关）
+  { id: 'route_jinyang_jingxing', name: '井陉道西段', nameSource: 'historical', from: 'city_jinyang', to: 'pass_jingxing', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第五陉西段，由晋阳东穿太行抵井陉关' },
+  { id: 'route_jingxing_handan', name: '井陉道东段', nameSource: 'historical', from: 'pass_jingxing', to: 'city_handan', routeType: 'mountain_trail', chokepointIds: [], note: '出井陉关东南下河北平原抵赵都邯郸' },
   { id: 'route_jinyang_daijun', name: '雁门代道', nameSource: 'historical', from: 'city_jinyang', to: 'city_daijun', routeType: 'mountain_trail', chokepointIds: [], note: '晋阳北出塞北代郡军事干道' },
   { id: 'route_jinyang_yinshan', name: '勾注出塞道', nameSource: 'historical', from: 'city_jinyang', to: 'city_yinshan', routeType: 'mountain_trail', chokepointIds: [], note: '经勾注山（雁门）北出云中阴山草原古道' },
   { id: 'route_daijun_yinshan', name: '塞北阴山道', nameSource: 'geographic', from: 'city_daijun', to: 'city_yinshan', routeType: 'mountain_trail', chokepointIds: [], note: '沿长城以北桑干—阴山走廊连通代地与河套草原' },
-  { id: 'route_daijun_ji', name: '军都陉（居庸道）', nameSource: 'historical', from: 'city_daijun', to: 'city_ji', routeType: 'mountain_trail', chokepointIds: ['pass_juyong'], note: '太行八陉第八陉，经居庸关通燕都蓟城' },
+  // 军都陉（经居庸关）
+  { id: 'route_daijun_juyong', name: '军都陉西段', nameSource: 'historical', from: 'city_daijun', to: 'pass_juyong', routeType: 'mountain_trail', chokepointIds: [], note: '太行八陉第八陉西段，由代郡东入关沟抵居庸关' },
+  { id: 'route_juyong_ji', name: '军都陉东段', nameSource: 'historical', from: 'pass_juyong', to: 'city_ji', routeType: 'mountain_trail', chokepointIds: [], note: '出居庸关南下燕山抵燕上都蓟城' },
   { id: 'route_handan_xiadu', name: '邯燕大道', nameSource: 'geographic', from: 'city_handan', to: 'city_xiadu', routeType: 'official_road', chokepointIds: [], note: '河北平原纵贯赵燕主官道' },
-  { id: 'route_handan_liaocheng', name: '赵齐渡河道', nameSource: 'geographic', from: 'city_handan', to: 'city_liaocheng', routeType: 'official_road', chokepointIds: [], note: '邯郸东渡古黄河通齐西聊城' },
   { id: 'route_xiadu_ji', name: '易水燕都道', nameSource: 'geographic', from: 'city_xiadu', to: 'city_ji', routeType: 'official_road', chokepointIds: [], note: '燕下都北上蓟城畿辅大道' },
   { id: 'route_ji_xiangping', name: '辽西古道', nameSource: 'historical', from: 'city_ji', to: 'city_xiangping', routeType: 'official_road', chokepointIds: [], note: '又称傍海道，经辽西走廊通辽东襄平' },
-  { id: 'route_liaocheng_linzi', name: '齐西官道', nameSource: 'geographic', from: 'city_liaocheng', to: 'city_linzi', routeType: 'official_road', chokepointIds: [], note: '聊城东入齐都临淄平原大道' },
+  // 平阴津枢纽（跨古济水：聊城 ⇄ 平阴津 ⇄ 临淄 / 曲阜）
+  { id: 'route_liaocheng_pingyinjin', name: '聊城平阴渡道', nameSource: 'geographic', from: 'city_liaocheng', to: 'pass_pingyinjin', routeType: 'official_road', chokepointIds: [], note: '由聊城东抵古济水平阴渡口官道' },
+  { id: 'route_pingyinjin_linzi', name: '平阴临淄官道', nameSource: 'historical', from: 'pass_pingyinjin', to: 'city_linzi', routeType: 'official_road', chokepointIds: [], note: '东渡平阴津直入齐都临淄平原大道' },
+  { id: 'route_pingyinjin_qufu', name: '平阴曲阜官道', nameSource: 'geographic', from: 'pass_pingyinjin', to: 'city_qufu', routeType: 'official_road', chokepointIds: [], note: '自平阴津南下泰西平原通鲁都曲阜' },
   { id: 'route_liaocheng_linzi_water', name: '济水入齐漕道', nameSource: 'historical', from: 'city_liaocheng', to: 'city_linzi', routeType: 'river_way', chokepointIds: [], note: '齐国沿古济水盐铁粮运干线' },
-  { id: 'route_liaocheng_qufu', name: '济鲁官道', nameSource: 'geographic', from: 'city_liaocheng', to: 'city_qufu', routeType: 'official_road', chokepointIds: [], note: '聊城南下曲阜泰西平原官道' },
   { id: 'route_linzi_jimo', name: '胶东官道', nameSource: 'geographic', from: 'city_linzi', to: 'city_jimo', routeType: 'official_road', chokepointIds: [], note: '临淄东通胶东重镇即墨大道' },
-  { id: 'route_linzi_ju', name: '穆陵关道', nameSource: 'historical', from: 'city_linzi', to: 'city_ju', routeType: 'mountain_trail', chokepointIds: ['pass_muling'], note: '齐长城穆陵关穿泰沂南北干道' },
+  // 穆陵关道（经穆陵关）
+  { id: 'route_linzi_muling', name: '穆陵关道北段', nameSource: 'historical', from: 'city_linzi', to: 'pass_muling', routeType: 'mountain_trail', chokepointIds: [], note: '由齐都临淄南穿沂山抵齐长城穆陵关' },
+  { id: 'route_muling_ju', name: '穆陵关道南段', nameSource: 'historical', from: 'pass_muling', to: 'city_ju', routeType: 'mountain_trail', chokepointIds: [], note: '出穆陵关南下沂蒙丘陵直抵莒城' },
   { id: 'route_qufu_ju', name: '鲁莒官道', nameSource: 'geographic', from: 'city_qufu', to: 'city_ju', routeType: 'official_road', chokepointIds: [], note: '曲阜东绕泰沂南麓通莒城官道' },
   { id: 'route_ju_shouchun', name: '沂淮官道', nameSource: 'geographic', from: 'city_ju', to: 'city_shouchun', routeType: 'official_road', chokepointIds: [], note: '鲁南循沂沭河谷南下江淮大道' },
 
   // ================= 楚 · 江汉 · 江淮 · 江南 · 湘南（水陆双通） =================
-  { id: 'route_wancheng_yingdu', name: '襄宛官道', nameSource: 'historical', from: 'city_wancheng', to: 'city_yingdu', routeType: 'official_road', chokepointIds: [], note: '南阳盆地经襄樊南下郢都主干道' },
+  // 襄宛官道（经汉津渡汉水）
+  { id: 'route_wancheng_hanjin', name: '宛襄汉津道', nameSource: 'historical', from: 'city_wancheng', to: 'pass_hanjin', routeType: 'official_road', chokepointIds: [], note: '由南阳盆地宛城南抵襄阳汉津渡口' },
+  { id: 'route_hanjin_yingdu', name: '汉津郢都官道', nameSource: 'historical', from: 'pass_hanjin', to: 'city_yingdu', routeType: 'official_road', chokepointIds: [], note: '南渡汉津沿江汉西缘直趋楚都郢都' },
   { id: 'route_wancheng_yingdu_water', name: '汉水下游水道', nameSource: 'historical', from: 'city_wancheng', to: 'city_yingdu', routeType: 'river_way', chokepointIds: [], note: '汉水下游舟师直趋江汉干线' },
-  { id: 'route_chenying_yingdu', name: '义阳三关道', nameSource: 'historical', from: 'city_chenying', to: 'city_yingdu', routeType: 'mountain_trail', chokepointIds: ['pass_minge'], note: '经冥阨塞穿大别—桐柏山隘入楚' },
+  // 义阳三关道（上淮窄浅可涉直抵冥阨塞，中淮宽阔段经下蔡津过淮通寿春与京口）
+  { id: 'route_chenying_minge', name: '义阳三关道北段', nameSource: 'historical', from: 'city_chenying', to: 'pass_minge', routeType: 'mountain_trail', chokepointIds: [], note: '由陈郢南跨淮水上源浅段入桐柏大别山谷抵冥阨塞' },
+  { id: 'route_minge_hanjin', name: '义阳三关道南段', nameSource: 'historical', from: 'pass_minge', to: 'pass_hanjin', routeType: 'mountain_trail', chokepointIds: [], note: '出冥阨塞西行随枣走廊接汉津渡口入郢' },
+  { id: 'route_minge_huaijin', name: '柏举大别南道', nameSource: 'historical', from: 'pass_minge', to: 'pass_huaijin', routeType: 'official_road', chokepointIds: [], note: '《左传》前506年吴楚柏举之战大别南麓通道，由冥阨塞东出抵下蔡津' },
+  { id: 'route_huaijin_shouchun', name: '下蔡寿春渡道', nameSource: 'historical', from: 'pass_huaijin', to: 'city_shouchun', routeType: 'official_road', chokepointIds: [], note: '北渡淮水下蔡津直通楚东都寿春' },
 
   { id: 'route_chenying_shouchun_land', name: '淮西官道', nameSource: 'geographic', from: 'city_chenying', to: 'city_shouchun', routeType: 'official_road', chokepointIds: [], note: '陈郢至寿春淮北平原官道' },
   { id: 'route_chenying_shouchun_water', name: '颍淮水道', nameSource: 'historical', from: 'city_chenying', to: 'city_shouchun', routeType: 'river_way', chokepointIds: [], note: '颍水汇淮水直抵寿春漕运干线' },
 
-  { id: 'route_yingdu_changsha_land', name: '江湘陆道', nameSource: 'geographic', from: 'city_yingdu', to: 'city_changsha', routeType: 'official_road', chokepointIds: [], note: '郢都南绕云梦洞庭东岸通长沙陆路' },
+  // 江湘陆道（经津乡渡跨长江）
+  { id: 'route_yingdu_jinxiang', name: '郢都津乡渡道', nameSource: 'historical', from: 'city_yingdu', to: 'pass_jinxiang', routeType: 'official_road', chokepointIds: [], note: '由纪南郢都南出抵长江津乡渡口' },
+  { id: 'route_jinxiang_changsha', name: '江湘南陆道', nameSource: 'geographic', from: 'pass_jinxiang', to: 'city_changsha', routeType: 'official_road', chokepointIds: [], note: '南渡津乡渡绕洞庭东岸直抵湘江长沙' },
   { id: 'route_yingdu_changsha_water', name: '江湘洞庭水道', nameSource: 'historical', from: 'city_yingdu', to: 'city_changsha', routeType: 'river_way', chokepointIds: [], note: '长江—洞庭—湘水黄金水运航道' },
-
-  { id: 'route_yingdu_shouchun_land', name: '柏举古道', nameSource: 'historical', from: 'city_yingdu', to: 'city_shouchun', routeType: 'official_road', chokepointIds: [], note: '《左传》前506年吴楚柏举之战大别南麓陆路' },
   { id: 'route_yingdu_shouchun_water', name: '江淝水道', nameSource: 'historical', from: 'city_yingdu', to: 'city_shouchun', routeType: 'river_way', chokepointIds: [], note: '长江经巢湖—淝水通淮南寿春航道' },
 
-  // ---- 江南吴越统一真实路网（跨区干道经京口渡/采石矶串联九城，零虚假直连） ----
-  { id: 'route_shouchun_zhufang_land', name: '江淮京口官道', nameSource: 'geographic', scaleLevel: 1, from: 'city_shouchun', to: 'city_zhufang', routeType: 'official_road', chokepointIds: [], note: '寿春东南经京口渡越长江入朱方，为江淮通江南第一陆路门户' },
-  { id: 'route_shouchun_zhufang_water', name: '邗沟—京口水道', nameSource: 'historical', scaleLevel: 1, from: 'city_shouchun', to: 'city_zhufang', routeType: 'river_way', chokepointIds: [], note: '《左传》前486年吴王夫差开邗沟沟通淮水与长江京口' },
+  // ---- 江南吴越统一真实路网（跨江干道经京口渡 / 采石矶 / 固陵江渡串联九城） ----
+  { id: 'route_huaijin_jingkou', name: '江淮京口北道', nameSource: 'geographic', scaleLevel: 1, from: 'pass_huaijin', to: 'pass_jingkou', routeType: 'official_road', chokepointIds: [], note: '南渡下蔡津经江淮平原抵长江北岸京口渡' },
+  { id: 'route_jingkou_zhufang', name: '京口朱方渡道', nameSource: 'historical', scaleLevel: 1, from: 'pass_jingkou', to: 'city_zhufang', routeType: 'official_road', chokepointIds: [], note: '南渡长江京口渡直入江南门户朱方' },
+  { id: 'route_shouchun_zhufang_water', name: '邗沟—京口水道', nameSource: 'historical', scaleLevel: 1, from: 'city_shouchun', to: 'city_zhufang', routeType: 'river_way', chokepointIds: [], activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'], note: '《左传》前486年吴王夫差开邗沟沟通淮水与长江京口' },
 
   { id: 'route_changsha_yuzhang_land', name: '湘赣丘陵古道', nameSource: 'geographic', scaleLevel: 1, from: 'city_changsha', to: 'city_yuzhang', routeType: 'mountain_trail', chokepointIds: [], note: '越罗霄—幕阜丘陵连通长沙与赣水豫章（古干越）之湘赣陆道' },
   { id: 'route_yingdu_yuzhang_water', name: '江汉—彭蠡水道', nameSource: 'historical', scaleLevel: 1, from: 'city_yingdu', to: 'city_yuzhang', routeType: 'river_way', chokepointIds: [], note: '长江中游顺流过彭蠡泽入赣水直抵豫章舟师航道' },
-  { id: 'route_yuzhang_jinling_land', name: '赣皖采石陆道', nameSource: 'geographic', scaleLevel: 1, from: 'city_yuzhang', to: 'city_jinling', routeType: 'mountain_trail', chokepointIds: [], note: '自豫章沿皖南丘陵东北出采石矶直抵金陵之赣皖干道' },
+  { id: 'route_yuzhang_caishi', name: '赣皖采石西道', nameSource: 'geographic', scaleLevel: 1, from: 'city_yuzhang', to: 'pass_caishi', routeType: 'mountain_trail', chokepointIds: [], note: '自豫章沿皖南丘陵东北出抵长江采石矶要津' },
+  { id: 'route_caishi_jinling', name: '采石金陵官道', nameSource: 'historical', scaleLevel: 1, from: 'pass_caishi', to: 'city_jinling', routeType: 'official_road', chokepointIds: [], note: '由采石矶东北直抵江南西门户金陵' },
   { id: 'route_yuzhang_jinling_water', name: '彭蠡—长江采石水道', nameSource: 'historical', scaleLevel: 1, from: 'city_yuzhang', to: 'city_jinling', routeType: 'river_way', chokepointIds: [], note: '赣水—彭蠡泽—长江顺流过采石矶直抵金陵主航道' },
 
   // 江南吴越主干廊道（一级常显，保证全景下干道连续贯通）
@@ -1263,25 +1410,29 @@ export const INITIAL_ROUTES: RouteEdge[] = [
   { id: 'route_jinling_zhufang_water', name: '长江宁镇水道', nameSource: 'historical', scaleLevel: 1, from: 'city_jinling', to: 'city_zhufang', routeType: 'river_way', chokepointIds: [], note: '长江下游黄金主航道，直连金陵与京口朱方' },
 
   { id: 'route_zhufang_meili_land', name: '丹徒—梅里驿道', nameSource: 'geographic', scaleLevel: 1, from: 'city_zhufang', to: 'city_meili', routeType: 'official_road', chokepointIds: [], note: '自京口朱方东南下常州、梅里官道' },
-  { id: 'route_zhufang_meili_water', name: '江南古运河北段', nameSource: 'historical', scaleLevel: 1, from: 'city_zhufang', to: 'city_meili', routeType: 'river_way', chokepointIds: [], note: '自京口入江南内河直下吴初都梅里' },
+  { id: 'route_zhufang_meili_water', name: '江南古运河北段', nameSource: 'historical', scaleLevel: 1, from: 'city_zhufang', to: 'city_meili', routeType: 'river_way', chokepointIds: [], activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'], note: '春秋晚期吴越开浚贯通京口至梅里之江南古运河段' },
 
   { id: 'route_meili_gusu_land', name: '梅里—姑苏官道', nameSource: 'geographic', scaleLevel: 1, from: 'city_meili', to: 'city_gusu', routeType: 'official_road', chokepointIds: [], note: '吴国旧都梅里至新都姑苏畿辅干道' },
   { id: 'route_meili_gusu_water', name: '太湖北岸水道', nameSource: 'historical', scaleLevel: 1, from: 'city_meili', to: 'city_gusu', routeType: 'river_way', chokepointIds: [], note: '循太湖北岸与胥溪水网直抵姑苏城下' },
 
-  { id: 'route_gusu_zuili_land', name: '吴越古道北段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'official_road', chokepointIds: ['pass_zuili_gate'], note: '姑苏南经檇李古塞抵嘉兴古官道' },
-  { id: 'route_gusu_zuili_water', name: '江南古运河中段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'river_way', chokepointIds: [], note: '太湖东岸苏嘉舟师主航道' },
+  // 吴越古道北段（经檇李古塞拆分为统一节点拓扑）
+  { id: 'route_gusu_zuili_gate', name: '吴越古道北段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'pass_zuili_gate', routeType: 'official_road', chokepointIds: [], note: '姑苏南出抵太湖东岸檇李古塞官道' },
+  { id: 'route_zuili_gate_zuili', name: '檇李古塞南道', nameSource: 'historical', scaleLevel: 1, from: 'pass_zuili_gate', to: 'city_zuili', routeType: 'official_road', chokepointIds: [], note: '出檇李古塞直入嘉兴檇李战场' },
+  { id: 'route_gusu_zuili_water', name: '江南古运河中段', nameSource: 'historical', scaleLevel: 1, from: 'city_gusu', to: 'city_zuili', routeType: 'river_way', chokepointIds: [], activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'], note: '春秋末吴越疏浚之太湖东岸苏嘉舟师主航道' },
 
-  { id: 'route_zuili_guling_land', name: '吴越古道中段', nameSource: 'historical', scaleLevel: 1, from: 'city_zuili', to: 'city_guling', routeType: 'official_road', chokepointIds: [], note: '循杭嘉湖平原南抵钱塘固陵官道' },
+  // 吴越古道中南段（经固陵江渡横渡钱塘江）
+  { id: 'route_zuili_qiantang', name: '吴越古道中段', nameSource: 'historical', scaleLevel: 1, from: 'city_zuili', to: 'pass_qiantang', routeType: 'official_road', chokepointIds: [], note: '循杭嘉湖平原南抵钱塘固陵江渡北岸' },
+  { id: 'route_qiantang_guling', name: '固陵渡南道', nameSource: 'historical', scaleLevel: 1, from: 'pass_qiantang', to: 'city_guling', routeType: 'official_road', chokepointIds: [], note: '南渡固陵江渡直抵钱塘固陵要塞' },
   { id: 'route_zuili_guling_water', name: '杭嘉湖水道', nameSource: 'historical', scaleLevel: 1, from: 'city_zuili', to: 'city_guling', routeType: 'river_way', chokepointIds: [], note: '太湖水网连通钱塘江口内河航线' },
 
-  { id: 'route_guling_kuaiji_land', name: '吴越古道南段', nameSource: 'historical', scaleLevel: 1, from: 'city_guling', to: 'city_kuaiji', routeType: 'official_road', chokepointIds: [], note: '渡固陵江渡直抵越都会稽官道' },
+  { id: 'route_guling_kuaiji_land', name: '吴越古道南段', nameSource: 'historical', scaleLevel: 1, from: 'city_guling', to: 'city_kuaiji', routeType: 'official_road', chokepointIds: [], note: '自固陵循萧绍平原东抵越都会稽官道' },
   { id: 'route_guling_kuaiji_water', name: '钱塘—鉴湖水道', nameSource: 'historical', scaleLevel: 1, from: 'city_guling', to: 'city_kuaiji', routeType: 'river_way', chokepointIds: [], note: '横渡钱塘江入鉴湖直通会稽主航道' },
 
   // 江南吴越二级支路（缩放 LOD 拉近时无缝浮现）
   { id: 'route_jinling_wuxing_land', name: '茅山—吴兴山道', nameSource: 'geographic', scaleLevel: 2, from: 'city_jinling', to: 'city_wuxing', routeType: 'mountain_trail', chokepointIds: [], note: '绕茅山与宜溧山地南下吴兴，太湖西线奇兵走廊' },
   { id: 'route_gusu_wuxing_water', name: '太湖横渡航道', nameSource: 'historical', scaleLevel: 2, from: 'city_gusu', to: 'city_wuxing', routeType: 'river_way', chokepointIds: [], note: '吴越水师横渡太湖直插乌程乌镇之高速水路' },
   { id: 'route_wuxing_zuili_land', name: '湖嘉平原道', nameSource: 'geographic', scaleLevel: 2, from: 'city_wuxing', to: 'city_zuili', routeType: 'official_road', chokepointIds: [], note: '太湖南岸横穿杭嘉湖水乡连接吴兴与檇李' },
-  { id: 'route_wuxing_guling_land', name: '天目东麓古道', nameSource: 'geographic', scaleLevel: 2, from: 'city_wuxing', to: 'city_guling', routeType: 'mountain_trail', chokepointIds: [], note: '沿天目山东麓与苕溪谷地南通固陵，可绕开檇李防线' },
+  { id: 'route_wuxing_qiantang', name: '天目东麓古道', nameSource: 'geographic', scaleLevel: 2, from: 'city_wuxing', to: 'pass_qiantang', routeType: 'mountain_trail', chokepointIds: [], note: '沿天目山东麓与苕溪谷地南抵固陵江渡，可绕开檇李防线' },
   { id: 'route_kuaiji_juzhang_land', name: '宁绍官道', nameSource: 'geographic', scaleLevel: 2, from: 'city_kuaiji', to: 'city_juzhang', routeType: 'official_road', chokepointIds: [], note: '循会稽山北麓东通句章之浙东主干陆道' },
   { id: 'route_kuaiji_juzhang_water', name: '曹娥江—姚江水道', nameSource: 'historical', scaleLevel: 2, from: 'city_kuaiji', to: 'city_juzhang', routeType: 'river_way', chokepointIds: [], note: '浙东运河前身，连通会稽与句章舟师良港' },
 
@@ -1740,6 +1891,7 @@ export const RIVERS: LinearFeature[] = [
     id: 'river_honggou',
     name: '鸿沟—汴水',
     kind: 'river',
+    activeEras: ['zhanguo_qixiong'],
     widthKm: 7,
     barrierStrength: 0.25,
     points: [
@@ -1782,6 +1934,7 @@ export const RIVERS: LinearFeature[] = [
     id: 'river_shaying',
     name: '沙水（鸿沟支渠）',
     kind: 'river',
+    activeEras: ['zhanguo_qixiong'],
     widthKm: 6,
     barrierStrength: 0.22,
     points: [
@@ -1809,6 +1962,7 @@ export const RIVERS: LinearFeature[] = [
     id: 'river_hangou',
     name: '邗沟',
     kind: 'river',
+    activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'],
     widthKm: 6.5,
     barrierStrength: 0.25,
     points: [
@@ -1823,6 +1977,7 @@ export const RIVERS: LinearFeature[] = [
     id: 'river_jiangnan_canal',
     name: '江南古运河',
     kind: 'river',
+    activeEras: ['sanjia_fenjin', 'zhanguo_qixiong'],
     scaleLevel: 2,
     widthKm: 5,
     barrierStrength: 0.34,
@@ -2774,11 +2929,11 @@ export const RIVER_HYDROLOGY_META: Record<string, RiverHydrologyMeta> = {
     note: '古代“四渎”之一（独流入海），横亘中原与江淮之间；中下游河阔泽广，为春秋吴楚争淮与战国楚寿春防线核心天堑。',
   },
   river_wei: {
-    riverTier: 'major_barrier',
+    riverTier: 'regional_trunk',
     basin: 'yellow',
-    defaultCrossRule: 'ford_required',
+    defaultCrossRule: 'fordable',
     navigable: true,
-    note: '关中八百里秦川主干河道，东出潼关汇黄河；河面宽阔且沿岸广筑漕渠，为秦国关中核心漕运命脉与渭南北防线。',
+    note: '关中八百里秦川主干河道，东出潼关汇黄河；沿岸广筑渭桥与漕渠，为秦国关中核心漕运命脉。',
   },
   river_ji: {
     riverTier: 'major_barrier',
