@@ -10,8 +10,18 @@ import {
   HydraulicLandmark,
   LinearFeature,
   MarshZone,
+  RiverBasinId,
+  RiverChannelScale,
+  RiverCrossRule,
+  RiverFleetCapacity,
+  RiverFlowRegime,
+  RiverReachScale,
+  RiverTier,
   RouteEdge,
   Settlement,
+  WaterBodyPassability,
+  WaterDepthClass,
+  WaterNavigationClass,
 } from '../types/mapTypes';
 
 export const CHINA_BOUNDS: GeoBounds = {
@@ -1932,6 +1942,109 @@ export const RIVERS: LinearFeature[] = [
       [112.22, 29.02],
     ],
   },
+  {
+    id: 'river_oujiang',
+    name: '瓯江',
+    kind: 'river',
+    widthKm: 7.5,
+    barrierStrength: 0.38,
+    points: [
+      [119.12, 28.07],
+      [119.52, 28.22],
+      [119.92, 28.44],
+      [120.29, 28.14],
+      [120.52, 28.08],
+      [120.66, 28.02],
+      [120.84, 27.97],
+    ],
+  },
+  {
+    id: 'river_minjiang',
+    name: '闽江',
+    kind: 'river',
+    widthKm: 9,
+    barrierStrength: 0.45,
+    points: [
+      [118.32, 27.04],
+      [118.18, 26.64],
+      [118.45, 26.42],
+      [118.85, 26.22],
+      [119.06, 26.21],
+      [119.22, 26.12],
+      [119.3, 26.06],
+      [119.56, 26.08],
+    ],
+  },
+  {
+    id: 'river_yishui_lu',
+    name: '沂水',
+    kind: 'river',
+    widthKm: 7,
+    barrierStrength: 0.34,
+    points: [
+      [118.18, 36.15],
+      [118.4, 35.62],
+      [118.36, 35.06],
+      [118.32, 34.45],
+      [118.28, 34.05],
+    ],
+  },
+  {
+    id: 'river_shushui',
+    name: '沭水',
+    kind: 'river',
+    widthKm: 6.5,
+    barrierStrength: 0.3,
+    points: [
+      [118.68, 36.12],
+      [118.84, 35.58],
+      [118.78, 35.05],
+      [118.75, 34.48],
+      [118.86, 34.12],
+    ],
+  },
+  {
+    id: 'river_weishui_qi',
+    name: '潍水',
+    kind: 'river',
+    widthKm: 7,
+    barrierStrength: 0.32,
+    points: [
+      [119.16, 35.65],
+      [119.22, 36.1],
+      [119.38, 36.55],
+      [119.48, 36.95],
+      [119.5, 37.06],
+    ],
+  },
+  {
+    id: 'river_dagu',
+    name: '大沽河',
+    kind: 'river',
+    widthKm: 6,
+    barrierStrength: 0.28,
+    points: [
+      [120.38, 37.24],
+      [120.26, 36.92],
+      [120.12, 36.65],
+      [120.14, 36.32],
+    ],
+  },
+  {
+    id: 'river_wujiang',
+    name: '乌江',
+    kind: 'river',
+    widthKm: 8,
+    barrierStrength: 0.44,
+    points: [
+      [106.95, 27.45],
+      [107.65, 27.85],
+      [108.25, 28.35],
+      [108.16, 29.29],
+      [107.76, 29.32],
+      [107.38, 29.72],
+    ],
+  },
 ];
 
 export const MOUNTAIN_RIDGES: LinearFeature[] = [
@@ -2509,3 +2622,653 @@ export const HISTORICAL_BOOKMARKS = [
     zoom: 2.95,
   },
 ];
+
+export const PRESET_SETTLEMENT_COORDS = new Map<string, { lon: number; lat: number }>(
+  INITIAL_SETTLEMENTS.map((s) => [s.id, { lon: s.lon, lat: s.lat }])
+);
+
+export const PRESET_CHOKEPOINT_COORDS = new Map<string, { lon: number; lat: number }>(
+  INITIAL_CHOKEPOINTS.map((c) => [c.id, { lon: c.lon, lat: c.lat }])
+);
+
+export function isPresetHistoricalSettlement(id: string): boolean {
+  return PRESET_SETTLEMENT_COORDS.has(id);
+}
+
+export function isPresetHistoricalChokepoint(id: string): boolean {
+  return PRESET_CHOKEPOINT_COORDS.has(id);
+}
+
+// ============================================================================
+// HYDROLOGY METADATA CATALOG (43 RIVERS + 9 LAKES/MARSHES)
+// Standard Strahler-style river hierarchy, river basins, crossing rules, and
+// Pre-Qin historical geography notes.
+// ============================================================================
+
+export const RIVER_TIER_LABELS: Record<RiverTier, string> = {
+  major_barrier: '干流大河',
+  regional_trunk: '区域河流',
+  tributary: '支流',
+  canal: '人工运河',
+};
+
+export const RIVER_BASIN_LABELS: Record<RiverBasinId, string> = {
+  yellow: '黄河水系',
+  yangtze: '长江水系',
+  huai: '淮河水系',
+  ji: '古济水系（独流入海）',
+  hai_liao: '海河—辽河水系',
+  zhemin: '浙闽独流入海',
+  shandong_coastal: '齐鲁沿海诸水',
+  canal_link: '跨流域人工运河',
+};
+
+export const RIVER_CROSS_RULE_LABELS: Record<RiverCrossRule, string> = {
+  ford_required: '必经津渡（禁陆路直跨）',
+  fordable: '可涉渡 / 架桥',
+};
+
+export const WATER_BODY_PASSABILITY_LABELS: Record<WaterBodyPassability, string> = {
+  impassable_lake: '开阔大湖（不可陆穿 · 需绕岸或行船）',
+  extreme_marsh: '古泽沼泽（陆军极高阻 · 重兵难行）',
+};
+
+export const WATER_DEPTH_CLASS_LABELS: Record<WaterDepthClass, string> = {
+  deep_lake: '深水湖盆（5–15m）',
+  shallow_lake: '浅水大湖（2–4m）',
+  seasonal_marsh: '浅泽漫滩（<2m）',
+};
+
+export const WATER_NAVIGATION_CLASS_LABELS: Record<WaterNavigationClass, string> = {
+  large_vessel: '大型船队',
+  shallow_craft: '轻舟漕船',
+  unnavigable: '浅泽难航',
+};
+
+export const RIVER_CHANNEL_SCALE_LABELS: Record<RiverChannelScale, string> = {
+  great_river: '巨川阔流',
+  major_river: '宽阔大河',
+  regional_river: '区域河道',
+  canal_channel: '人工漕渠',
+  tributary_stream: '狭窄溪谷',
+};
+
+export const RIVER_NAVIGATION_CLASS_LABELS: Record<WaterNavigationClass, string> = {
+  large_vessel: '大型船队',
+  shallow_craft: '轻舟漕船',
+  unnavigable: '急滩难航',
+};
+
+export const RIVER_FLOW_REGIME_LABELS: Record<RiverFlowRegime, string> = {
+  calm: '平缓流段',
+  moderate: '常流急段',
+  rapids: '急流险滩',
+};
+
+export const RIVER_REACH_SCALE_LABELS: Record<RiverReachScale, string> = {
+  great_waterway: '巨川阔流',
+  wide_river: '宽阔大河',
+  regional_channel: '区域河道',
+  canal_channel: '人工漕渠',
+  narrow_stream: '狭窄溪谷',
+};
+
+export const RIVER_FLEET_CAPACITY_LABELS: Record<RiverFleetCapacity, string> = {
+  large_fleet: '大型船队',
+  shallow_craft: '轻舟漕船',
+  unnavigable: '难通大舟',
+};
+
+export interface RiverHydrologyMeta {
+  riverTier: RiverTier;
+  basin: RiverBasinId;
+  defaultCrossRule: RiverCrossRule;
+  navigable: boolean;
+  note: string;
+}
+
+export interface MarshHydrologyMeta {
+  basin: RiverBasinId;
+  passability: WaterBodyPassability;
+  depthClass: WaterDepthClass;
+  navigationClass: WaterNavigationClass;
+  navigable: boolean;
+  note: string;
+}
+
+export const RIVER_HYDROLOGY_META: Record<string, RiverHydrologyMeta> = {
+  // 一级天险大河（8条，默认强制必经津渡）
+  river_yangtze: {
+    riverTier: 'major_barrier',
+    basin: 'yangtze',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '《禹贡》称“江水”，先秦华夏南疆第一天险；上游出三峡急滩险峻，荆扬以下江阔水深，大军绝难徒涉，唯赖夏口、采石、京口等巨津渡江。',
+  },
+  river_yellow_paleo: {
+    riverTier: 'major_barrier',
+    basin: 'yellow',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '《禹贡》与《山海经》所载先秦大河故道：出孟津过荥阳，于宿胥口折向东北循太行东麓北流入古渤海；水势湍急多沙，南北大军必由蒲津、茅津、孟津、白马等津渡。',
+  },
+  river_yellow_modern: {
+    riverTier: 'major_barrier',
+    basin: 'yellow',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '现代黄河下游东流经豫鲁入渤海之河道对照模式；河槽宽阔悬河显著，仍属一级渡江天险。',
+  },
+  river_han: {
+    riverTier: 'major_barrier',
+    basin: 'yangtze',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '长江最大支流，发源于汉中、过襄樊南汇长江；“汉水以为池”，为楚国北屏天险与秦楚沿江顺流攻防之黄金通道。',
+  },
+  river_huai: {
+    riverTier: 'major_barrier',
+    basin: 'huai',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '古代“四渎”之一（独流入海），横亘中原与江淮之间；中下游河阔泽广，为春秋吴楚争淮与战国楚寿春防线核心天堑。',
+  },
+  river_wei: {
+    riverTier: 'major_barrier',
+    basin: 'yellow',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '关中八百里秦川主干河道，东出潼关汇黄河；河面宽阔且沿岸广筑漕渠，为秦国关中核心漕运命脉与渭南北防线。',
+  },
+  river_ji: {
+    riverTier: 'major_barrier',
+    basin: 'ji',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '古代“四渎”之一，自荥泽出、经大野泽东北穿鲁北平原独流入海；水清河深，为齐国西境天然护城河与中原通齐水运干线。',
+  },
+  river_zhejiang: {
+    riverTier: 'major_barrier',
+    basin: 'zhemin',
+    defaultCrossRule: 'ford_required',
+    navigable: true,
+    note: '先秦称“浙江”（钱塘江），潮涌江阔，吴越两国长期隔江对峙，必借固陵、钱塘等津渡方能大举过江。',
+  },
+
+  // 二级区域干流（12条）
+  river_fen: {
+    riverTier: 'regional_trunk',
+    basin: 'yellow',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '三晋腹心河谷动脉，串连晋阳、绛城、安邑，晋秦“泛舟之役”由此转入黄河。',
+  },
+  river_min: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '成都平原母亲河，秦李冰筑都江堰后化害为利，顺流直通川江。',
+  },
+  river_jialing: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '巴蜀东北纵贯干流，南汇长江于江州（重庆），沟通汉中与巴地。',
+  },
+  river_xiang: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '湖湘核心干流，北注古洞庭湖汇长江，为楚国南拓长沙与岭南之主要水路。',
+  },
+  river_gan: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '江西纵贯干流，经豫章北注彭蠡泽（鄱阳湖），为干越与楚国东南水运要道。',
+  },
+  river_yuan: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '湘西武陵山地主干河道，流经黔中郡腹地东汇洞庭，楚国经略西南之生命线。',
+  },
+  river_wujiang: {
+    riverTier: 'regional_trunk',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '穿行武陵与大娄山深切峡谷，滩险流急，于涪陵北汇长江，为巴楚东南山地天然屏障。',
+  },
+  river_liao: {
+    riverTier: 'regional_trunk',
+    basin: 'hai_liao',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '辽东平原主干河道，燕将秦开拓地置辽东郡后，襄平即依辽水流域而立。',
+  },
+  river_sanggan: {
+    riverTier: 'regional_trunk',
+    basin: 'hai_liao',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '代郡盆地至幽燕之山地走廊河谷，出燕山称永定河，为赵、燕北疆与胡骑往来通道。',
+  },
+  river_hutuo: {
+    riverTier: 'regional_trunk',
+    basin: 'hai_liao',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '穿太行山出井陉口注河北平原，扼晋阳东出邯郸、中山之要冲。',
+  },
+  river_oujiang: {
+    riverTier: 'regional_trunk',
+    basin: 'zhemin',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '浙南山地独流入海主干，下游孕育瓯越（东瓯）平原与良港。',
+  },
+  river_minjiang: {
+    riverTier: 'regional_trunk',
+    basin: 'zhemin',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '福建第一大河，穿武夷—戴云山谷东汇东海，下游为闽越都邑东冶所在。',
+  },
+
+  // 人工运河（3条）
+  river_honggou: {
+    riverTier: 'canal',
+    basin: 'canal_link',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '魏惠王引黄河水经荥泽、大梁南通淮水支流之战国大运河，首次打通河、济、淮、泗四大水系。',
+  },
+  river_hangou: {
+    riverTier: 'canal',
+    basin: 'canal_link',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '前486年吴王夫差开凿，沟通长江与淮水，吴国舟师借此北上争霸中原。',
+  },
+  river_jiangnan_canal: {
+    riverTier: 'canal',
+    basin: 'canal_link',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '吴越先后疏浚贯通京口、梅里、姑苏、檇李至钱塘的江南水网主干运河，河平水稳。',
+  },
+
+  // 三级中小支流（20条）
+  river_luo: {
+    riverTier: 'tributary',
+    basin: 'yellow',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '流经东周王畿洛邑，东汇黄河，河洛盆地农耕与漕运核心支流。',
+  },
+  river_jing: {
+    riverTier: 'tributary',
+    basin: 'yellow',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '关中北翼大支流，汇入渭水，战国末郑国渠即引泾水灌溉关中四万顷良田。',
+  },
+  river_su: {
+    riverTier: 'tributary',
+    basin: 'yellow',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '晋南运城盆地内流支流，经安邑西注黄河，水浅易涉。',
+  },
+  river_qinshui: {
+    riverTier: 'tributary',
+    basin: 'yellow',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '发源太岳山穿太行南麓入河内怀邑汇黄河，构成上党与河内间山谷走廊。',
+  },
+  river_si: {
+    riverTier: 'tributary',
+    basin: 'huai',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '发源泰山南麓，经曲阜、彭城南入淮水，为鲁国与宋楚交通之重要水系。',
+  },
+  river_ying: {
+    riverTier: 'tributary',
+    basin: 'huai',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '出嵩山南麓经许、陈（淮阳）南汇淮水，淮河最大北岸支流，利于小舟通航。',
+  },
+  river_heshui: {
+    riverTier: 'tributary',
+    basin: 'ji',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '连通古济水、大野泽与泗水之古水系纽带，陶邑（定陶）“天下之中”的水运依托。',
+  },
+  river_guo: {
+    riverTier: 'tributary',
+    basin: 'huai',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '鸿沟系南下入淮的重要支流，自商丘、陈东斜穿黄淮平原入淮。',
+  },
+  river_shaying: {
+    riverTier: 'tributary',
+    basin: 'huai',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '鸿沟沟通颍水的关键分渠，魏楚运粮船队借此直下淮阳与寿春。',
+  },
+  river_feishui: {
+    riverTier: 'tributary',
+    basin: 'huai',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '经寿春沟通淮水与巢湖、长江的江淮枢纽支流，楚国东迁寿春后之水网门户。',
+  },
+  river_yu: {
+    riverTier: 'tributary',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '南阳盆地核心支流（今白河），穿宛城南汇汉水，为南阳通襄樊之天然水路。',
+  },
+  river_danjiang: {
+    riverTier: 'tributary',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '武关谷道所依山间河谷，流经商於之地东南注汉水，秦楚争锋咽喉。',
+  },
+  river_zhang: {
+    riverTier: 'tributary',
+    basin: 'hai_liao',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '出上党穿太行至邺城、邯郸南翼，战国西门豹引漳水十二渠灌溉邺地。',
+  },
+  river_yishui: {
+    riverTier: 'tributary',
+    basin: 'hai_liao',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '燕下都（易县）南境防线河道，“风萧萧兮易水寒”，燕赵边境标志性水系。',
+  },
+  river_tiaoxi: {
+    riverTier: 'tributary',
+    basin: 'yangtze',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '天目山北麓溪流，经吴兴（乌程）北注太湖，吴越西线舟楫水道。',
+  },
+  river_caoe: {
+    riverTier: 'tributary',
+    basin: 'zhemin',
+    defaultCrossRule: 'fordable',
+    navigable: true,
+    note: '浙东宁绍平原河网主脉，连通越都会稽与东海良港句章。',
+  },
+  river_yishui_lu: {
+    riverTier: 'tributary',
+    basin: 'shandong_coastal',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '发源鲁中沂蒙山地，南流贯通临沂河谷汇泗淮，鲁东南与齐南交通走廊。',
+  },
+  river_shushui: {
+    riverTier: 'tributary',
+    basin: 'shandong_coastal',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '流经古莒国（莒城）核心河谷，为莒地农耕命脉。',
+  },
+  river_weishui_qi: {
+    riverTier: 'tributary',
+    basin: 'shandong_coastal',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '鲁东胶莱平原西部主河，北入莱州湾，分隔临淄腹地与胶东即墨。',
+  },
+  river_dagu: {
+    riverTier: 'tributary',
+    basin: 'shandong_coastal',
+    defaultCrossRule: 'fordable',
+    navigable: false,
+    note: '胶东半岛最大内河，经即墨（古莱城）南注胶州湾，孕育胶东谷地。',
+  },
+};
+
+export const MARSH_HYDROLOGY_META: Record<string, MarshHydrologyMeta> = {
+  marsh_yunmeng: {
+    basin: 'yangtze',
+    passability: 'extreme_marsh',
+    depthClass: 'seasonal_marsh',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '先秦江汉平原浩瀚古大泽，沼泽河汊交错，拱卫楚郢都东南侧翼；后世因泥沙淤积渐次萎缩。',
+  },
+  lake_dongting: {
+    basin: 'yangtze',
+    passability: 'impassable_lake',
+    depthClass: 'deep_lake',
+    navigationClass: 'large_vessel',
+    navigable: true,
+    note: '长江中游吞吐大湖，汇聚湘、沅诸水，水面开阔不可陆穿，为江汉通长沙水师咽喉。',
+  },
+  marsh_pengli: {
+    basin: 'yangtze',
+    passability: 'impassable_lake',
+    depthClass: 'deep_lake',
+    navigationClass: 'large_vessel',
+    navigable: true,
+    note: '《禹贡》称“彭蠡既猪”（今鄱阳湖前身），控赣水入江之口，为楚越东南水运枢纽。',
+  },
+  lake_chaohu: {
+    basin: 'yangtze',
+    passability: 'impassable_lake',
+    depthClass: 'shallow_lake',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '江淮之间天然内陆大湖，北经淝水接寿春、南通长江，为江淮水陆攻防缓冲地。',
+  },
+  marsh_xingze: {
+    basin: 'yellow',
+    passability: 'extreme_marsh',
+    depthClass: 'seasonal_marsh',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '古黄河与济水、鸿沟交汇蓄水大泽，位于虎牢关以东、大梁以西，后世因黄河淤垫涸灭。',
+  },
+  marsh_daye: {
+    basin: 'ji',
+    passability: 'extreme_marsh',
+    depthClass: 'seasonal_marsh',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '《禹贡》名泽（今巨野泽故址），古济水与荷水蓄泄枢纽，分隔齐鲁与宋魏平原。',
+  },
+  marsh_julu: {
+    basin: 'hai_liao',
+    passability: 'extreme_marsh',
+    depthClass: 'seasonal_marsh',
+    navigationClass: 'unnavigable',
+    navigable: false,
+    note: '太行山东麓河北平原古大泽（钜鹿大陆泽），泥淖深广，制约燕赵邯郸一线大军机动。',
+  },
+  lake_taihu: {
+    basin: 'yangtze',
+    passability: 'impassable_lake',
+    depthClass: 'shallow_lake',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '先秦称“具区”或“震泽”，水面广袤而湖底平浅（均深约2m），姑苏、梅里、吴兴环湖而立，为吴越平底战船操演主战场。',
+  },
+  lake_jianhu: {
+    basin: 'zhemin',
+    passability: 'impassable_lake',
+    depthClass: 'shallow_lake',
+    navigationClass: 'shallow_craft',
+    navigable: true,
+    note: '会稽山北麓古泻湖水泽，庇护越都会稽腹心并与钱塘江、曹娥江水网相通。',
+  },
+};
+
+const GREAT_RIVER_IDS = new Set([
+  'river_yangtze',
+  'river_yellow_paleo',
+  'river_yellow_modern',
+]);
+
+const LARGE_VESSEL_RIVER_IDS = new Set([
+  'river_yangtze',
+  'river_yellow_paleo',
+  'river_yellow_modern',
+  'river_han',
+  'river_huai',
+  'river_ji',
+  'river_zhejiang',
+]);
+
+function deriveRiverChannelScale(id: string, tier: RiverTier): RiverChannelScale {
+  if (GREAT_RIVER_IDS.has(id)) return 'great_river';
+  if (tier === 'major_barrier') return 'major_river';
+  if (tier === 'regional_trunk') return 'regional_river';
+  if (tier === 'canal') return 'canal_channel';
+  return 'tributary_stream';
+}
+
+function deriveRiverNavigationClass(id: string, navigable: boolean): WaterNavigationClass {
+  if (!navigable) return 'unnavigable';
+  if (LARGE_VESSEL_RIVER_IDS.has(id)) return 'large_vessel';
+  return 'shallow_craft';
+}
+
+/**
+ * Centripetal Catmull-Rom spline (alpha = 0.5) for natural river polylines.
+ * Guarantees C1 smooth organic meanders with zero loops/overshoots while passing
+ * strictly through every original historical anchor vertex (so fords & settlements stay locked).
+ */
+function smoothRiverCentripetalCatmullRom(pts: [number, number][]): [number, number][] {
+  // Deduplicate near-identical consecutive points first
+  const clean: [number, number][] = [];
+  for (const p of pts) {
+    const prev = clean[clean.length - 1];
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-4) {
+      clean.push([p[0], p[1]]);
+    }
+  }
+  const n = clean.length;
+  if (n < 3) return clean;
+
+  const lerpPt = (
+    a: [number, number],
+    b: [number, number],
+    t: number
+  ): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+  const out: [number, number][] = [clean[0]];
+  for (let i = 0; i < n - 1; i++) {
+    const p1 = clean[i];
+    const p2 = clean[i + 1];
+    const p0: [number, number] =
+      i > 0 ? clean[i - 1] : [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]];
+    const p3: [number, number] =
+      i + 2 < n ? clean[i + 2] : [2 * p2[0] - p1[0], 2 * p2[1] - p1[1]];
+
+    const d01 = Math.max(1e-5, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
+    const d12 = Math.max(1e-5, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+    const d23 = Math.max(1e-5, Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+
+    const t0 = 0;
+    const t1 = t0 + Math.sqrt(d01);
+    const t2 = t1 + Math.sqrt(d12);
+    const t3 = t2 + Math.sqrt(d23);
+
+    const steps = Math.max(3, Math.min(8, Math.ceil(d12 / 0.16)));
+    for (let k = 1; k < steps; k++) {
+      const t = t1 + (k / steps) * (t2 - t1);
+      const a1 = lerpPt(p0, p1, (t - t0) / (t1 - t0));
+      const a2 = lerpPt(p1, p2, (t - t1) / (t2 - t1));
+      const a3 = lerpPt(p2, p3, (t - t2) / (t3 - t2));
+      const b1 = lerpPt(a1, a2, (t - t0) / (t2 - t0));
+      const b2 = lerpPt(a2, a3, (t - t1) / (t3 - t1));
+      const c = lerpPt(b1, b2, (t - t1) / (t2 - t1));
+      out.push([Number(c[0].toFixed(4)), Number(c[1].toFixed(4))]);
+    }
+    out.push(p2);
+  }
+  return out;
+}
+
+// Hydrate RIVERS and MARSH_ZONES in-place so all consumers share a single source of truth
+for (const r of RIVERS) {
+  r.points = smoothRiverCentripetalCatmullRom(r.points);
+  const meta = RIVER_HYDROLOGY_META[r.id];
+  if (meta) {
+    r.riverTier = meta.riverTier;
+    r.basin = meta.basin;
+    r.defaultCrossRule = meta.defaultCrossRule;
+    r.channelScale = deriveRiverChannelScale(r.id, meta.riverTier);
+    r.navigationClass = deriveRiverNavigationClass(r.id, meta.navigable);
+    r.navigable = meta.navigable;
+    r.note = meta.note;
+  }
+}
+
+for (const m of MARSH_ZONES) {
+  const meta = MARSH_HYDROLOGY_META[m.id];
+  if (meta) {
+    m.basin = meta.basin;
+    m.passability = meta.passability;
+    m.depthClass = meta.depthClass;
+    m.navigationClass = meta.navigationClass;
+    m.navigable = meta.navigable;
+    m.note = meta.note;
+  }
+}
+
+export function getRiverHydrology(
+  river: LinearFeature
+): RiverHydrologyMeta & {
+  crossRule: RiverCrossRule;
+  channelScale: RiverChannelScale;
+  navigationClass: WaterNavigationClass;
+} {
+  const meta: RiverHydrologyMeta = RIVER_HYDROLOGY_META[river.id] ?? {
+    riverTier: river.widthKm >= 10 && river.barrierStrength >= 0.45 ? 'major_barrier' : 'tributary',
+    basin: 'yangtze',
+    defaultCrossRule: river.widthKm >= 10 && river.barrierStrength >= 0.45 ? 'ford_required' : 'fordable',
+    navigable: river.widthKm >= 7,
+    note: '',
+  };
+  return {
+    ...meta,
+    crossRule: meta.defaultCrossRule,
+    channelScale: deriveRiverChannelScale(river.id, meta.riverTier),
+    navigationClass: deriveRiverNavigationClass(river.id, meta.navigable),
+  };
+}
+
+export function getMarshHydrology(marsh: MarshZone): MarshHydrologyMeta {
+  return (
+    MARSH_HYDROLOGY_META[marsh.id] ?? {
+      basin: 'yangtze',
+      passability: marsh.kind === 'lake' ? 'impassable_lake' : 'extreme_marsh',
+      depthClass: marsh.kind === 'lake' ? 'shallow_lake' : 'seasonal_marsh',
+      navigationClass: marsh.kind === 'lake' ? 'shallow_craft' : 'unnavigable',
+      navigable: marsh.kind === 'lake',
+      note: '',
+    }
+  );
+}
+
+

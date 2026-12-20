@@ -19,6 +19,10 @@ import {
   INITIAL_CHOKEPOINTS,
   INITIAL_ROUTES,
   INITIAL_SETTLEMENTS,
+  isPresetHistoricalChokepoint,
+  isPresetHistoricalSettlement,
+  PRESET_CHOKEPOINT_COORDS,
+  PRESET_SETTLEMENT_COORDS,
 } from './data/warringStatesData';
 import {
   buildDEMFromRaster,
@@ -49,6 +53,7 @@ import {
   MapRenderMode,
   RouteEdge,
   RouteNameSource,
+  RouteProfileProbe,
   RouteType,
   SelectedEntity,
   Settlement,
@@ -119,6 +124,7 @@ function sanitizeChokepointsAndRoutes(
   const chokepoints: Chokepoint[] = rawChokepoints.map((c) => {
     const kind = normalizeChokepointKind(c.kind);
     const tier = normalizeChokepointTier(c.tier, c.id, c.scaleLevel);
+    const presetCoords = PRESET_CHOKEPOINT_COORDS.get(c.id);
     const mig = kind === 'river_ford' ? LEGACY_FORD_SNAP_MIGRATIONS[c.id] : undefined;
     const isLegacyPos =
       mig && Math.abs(c.lon - mig.oldLon) < 0.001 && Math.abs(c.lat - mig.oldLat) < 0.001;
@@ -134,8 +140,8 @@ function sanitizeChokepointsAndRoutes(
       kind,
       tier,
       factionByEra,
-      lon: isLegacyPos ? mig.lon : c.lon,
-      lat: isLegacyPos ? mig.lat : c.lat,
+      lon: presetCoords ? presetCoords.lon : isLegacyPos ? mig.lon : c.lon,
+      lat: presetCoords ? presetCoords.lat : isLegacyPos ? mig.lat : c.lat,
       controlsRouteId: kind === 'river_ford' ? undefined : c.controlsRouteId,
     };
   });
@@ -194,11 +200,16 @@ function loadInitialState(): SavedDraft {
       ) {
         const sanitized = sanitizeChokepointsAndRoutes(parsed.chokepoints, parsed.routes);
         return {
-          settlements: parsed.settlements.map((s) => ({
-            ...s,
-            tier: normalizeSettlementTier(s.tier, s.id),
-            nameByEra: s.nameByEra ?? INITIAL_SETTLEMENT_NAME_BY_ERA.get(s.id),
-          })),
+          settlements: parsed.settlements.map((s) => {
+            const presetCoords = PRESET_SETTLEMENT_COORDS.get(s.id);
+            return {
+              ...s,
+              lon: presetCoords ? presetCoords.lon : s.lon,
+              lat: presetCoords ? presetCoords.lat : s.lat,
+              tier: normalizeSettlementTier(s.tier, s.id),
+              nameByEra: s.nameByEra ?? INITIAL_SETTLEMENT_NAME_BY_ERA.get(s.id),
+            };
+          }),
           chokepoints: sanitized.chokepoints,
           routes: sanitized.routes,
           era:
@@ -251,7 +262,12 @@ export default function App() {
   };
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [selected, setSelected] = useState<SelectedEntity>(null);
+  const [routeProfileProbe, setRouteProfileProbe] = useState<RouteProfileProbe | null>(null);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
+
+  useEffect(() => {
+    setRouteProfileProbe(null);
+  }, [selected]);
   const [toast, setToast] = useState<string | null>(null);
   const [rawDemRaster, setRawDemRaster] = useState<RawElevationRaster | null>(null);
   const [isCustomDem, setIsCustomDem] = useState(false);
@@ -278,7 +294,13 @@ export default function App() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        const payload: SavedDraft = { settlements, chokepoints, routes, era, config };
+        const payload: SavedDraft = {
+          settlements,
+          chokepoints,
+          routes,
+          era,
+          config,
+        };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch {
         // Ignore storage quota issues
@@ -346,11 +368,18 @@ export default function App() {
 
   // Handlers
   const handleMoveSettlement = (id: string, lon: number, lat: number) => {
+    if (isPresetHistoricalSettlement(id)) return;
     setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, lon, lat } : s)));
   };
 
   const handleUpdateSettlement = (id: string, patch: Partial<Settlement>) => {
-    setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    const safePatch = isPresetHistoricalSettlement(id)
+      ? (() => {
+          const { lon: _lockedLon, lat: _lockedLat, ...rest } = patch;
+          return rest;
+        })()
+      : patch;
+    setSettlements((prev) => prev.map((s) => (s.id === id ? { ...s, ...safePatch } : s)));
   };
 
   const handleDeleteSettlement = (id: string) => {
@@ -385,6 +414,7 @@ export default function App() {
   };
 
   const handleMoveChokepoint = (id: string, lon: number, lat: number) => {
+    if (isPresetHistoricalChokepoint(id)) return;
     setChokepoints((prev) => prev.map((c) => (c.id === id ? { ...c, lon, lat } : c)));
   };
 
@@ -392,6 +422,10 @@ export default function App() {
     const target = chokepoints.find((c) => c.id === id);
     const isFord = target?.kind === 'river_ford';
     const { kind: _ignoredKind, ...safePatch } = patch;
+    if (isPresetHistoricalChokepoint(id)) {
+      delete safePatch.lon;
+      delete safePatch.lat;
+    }
     if (isFord) {
       delete safePatch.controlsRouteId;
     }
@@ -607,7 +641,16 @@ export default function App() {
   };
 
   const handleExportMasterGeoJSON = () => {
-    const gj = buildMasterGeoJSON(settlements, chokepoints, routes, dem, voronoi, era, config, routePaths);
+    const gj = buildMasterGeoJSON(
+      settlements,
+      chokepoints,
+      routes,
+      dem,
+      voronoi,
+      era,
+      config,
+      routePaths
+    );
     triggerFileDownload(
       `warring_states_${era}_master.geojson`,
       JSON.stringify(gj, null, 2),
@@ -663,8 +706,8 @@ export default function App() {
                 ? f.properties.name_by_era
                 : INITIAL_SETTLEMENT_NAME_BY_ERA.get(stId),
             modernRef: String(f.properties.modern_ref || ''),
-            lon: Number(lon),
-            lat: Number(lat),
+            lon: PRESET_SETTLEMENT_COORDS.get(stId)?.lon ?? Number(lon),
+            lat: PRESET_SETTLEMENT_COORDS.get(stId)?.lat ?? Number(lat),
             tier: normalizeSettlementTier(
               f.properties.tier,
               String(f.id || `city_${nextSettlements.length + 1}`)
@@ -700,8 +743,8 @@ export default function App() {
             modernRef: String(f.properties.modern_ref || ''),
             kind,
             tier: normalizeChokepointTier(f.properties.tier, cpId, f.properties.scale_level),
-            lon: Number(lon),
-            lat: Number(lat),
+            lon: PRESET_CHOKEPOINT_COORDS.get(cpId)?.lon ?? Number(lon),
+            lat: PRESET_CHOKEPOINT_COORDS.get(cpId)?.lat ?? Number(lat),
             controlsRouteId:
               kind === 'river_ford' ? undefined : f.properties.controls_route_id || undefined,
             scaleLevel: f.properties.scale_level === 2 ? 2 : 1,
@@ -1138,6 +1181,7 @@ export default function App() {
             renderMode={renderMode}
             toolMode={toolMode}
             selected={selected}
+            routeProfileProbe={routeProfileProbe}
             cameraTarget={cameraTarget}
             onSelect={setSelected}
             onMoveSettlement={handleMoveSettlement}
@@ -1168,6 +1212,7 @@ export default function App() {
             onAddCompanionRoute={handleAddCompanionRoute}
             onJumpCamera={jumpCamera}
             onExportGeoRegionGeoJSON={handleExportGeoRegionGeoJSON}
+            onHoverRouteProbe={setRouteProfileProbe}
           />
       </div>
 

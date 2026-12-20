@@ -2,6 +2,8 @@ import {
   BorderType,
   Chokepoint,
   DEMGrid,
+  LinearFeature,
+  MarshZone,
   RouteEdge,
   RouteType,
   Settlement,
@@ -1164,6 +1166,122 @@ export function getFordsLockingWaterway(
   return matches.map((m) => m.cp);
 }
 
+export interface WaterwayThalwegSample {
+  valleyElev: number;
+  gorgeRelief: number;
+  avgMtn: number;
+}
+
+/**
+ * Sample true river thalweg (minimum elevation in a 3x3 ~9km window so polylines never spike onto
+ * riverside hills) plus canyon confinement relief (max - min) and mountain ridge barrier factor.
+ */
+export function sampleWaterwayThalwegAt(
+  dem: DEMGrid,
+  lon: number,
+  lat: number
+): WaterwayThalwegSample {
+  const src = dem.hdVisual ?? dem;
+  const [hx, hy] = lonLatToGrid(lon, lat, src.width, src.height, dem.bounds);
+  const cx = Math.max(0, Math.min(src.width - 1, Math.round(hx)));
+  const cy = Math.max(0, Math.min(src.height - 1, Math.round(hy)));
+
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let sumMtn = 0;
+  let cnt = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    const ny = cy + dy;
+    if (ny < 0 || ny >= src.height) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = cx + dx;
+      if (nx < 0 || nx >= src.width) continue;
+      const idx = ny * src.width + nx;
+      const e = Math.max(0, src.elevation[idx]);
+      if (e < minE) minE = e;
+      if (e > maxE) maxE = e;
+      sumMtn += src.isMountainBarrier[idx] / 255;
+      cnt++;
+    }
+  }
+
+  const valleyElev = Number.isFinite(minE) ? minE : 0;
+  const gorgeRelief = Number.isFinite(maxE) ? maxE - valleyElev : 0;
+  const avgMtn = cnt > 0 ? sumMtn / cnt : 0;
+  return { valleyElev, gorgeRelief, avgMtn };
+}
+
+/**
+ * Pure hydro-geomorphic waterway navigation resistance (0.55x golden canal/delta -> 1.45x canyon rapids).
+ */
+export function evaluateWaterwayPointCost(
+  thalweg: WaterwayThalwegSample,
+  reachGradMPerKm: number
+): number {
+  const gradPen = Math.min(0.32, Math.max(0, reachGradMPerKm - 0.35) * 0.085);
+  const gorgePen = Math.min(0.45, Math.max(0, thalweg.gorgeRelief - 140) / 1400);
+  const ridgePen = thalweg.avgMtn * thalweg.avgMtn * 0.25;
+  const headPen =
+    thalweg.valleyElev > 220
+      ? Math.min(0.18, ((thalweg.valleyElev - 220) / 700) * 0.18)
+      : 0;
+  return Number(Math.min(1.45, 0.55 + gradPen + gorgePen + ridgePen + headPen).toFixed(2));
+}
+
+/**
+ * Compute DEM-derived per-segment navigation costs for a waterway polyline (one value per consecutive edge).
+ */
+export function computeWaterwaySegmentCosts(
+  pathCoords: [number, number][],
+  dem: DEMGrid
+): { segmentCosts: number[]; avgSegmentCost: number } {
+  if (pathCoords.length < 2) {
+    return { segmentCosts: [], avgSegmentCost: 0.55 };
+  }
+
+  const cumKm: number[] = [0];
+  let totalKm = 0;
+  for (let i = 0; i < pathCoords.length - 1; i++) {
+    totalKm += haversineKm(
+      pathCoords[i][0],
+      pathCoords[i][1],
+      pathCoords[i + 1][0],
+      pathCoords[i + 1][1]
+    );
+    cumKm.push(totalKm);
+  }
+
+  const segCount = pathCoords.length - 1;
+  const midKm: number[] = new Array(segCount);
+  const thalwegs: WaterwayThalwegSample[] = new Array(segCount);
+  for (let i = 0; i < segCount; i++) {
+    const midLon = (pathCoords[i][0] + pathCoords[i + 1][0]) * 0.5;
+    const midLat = (pathCoords[i][1] + pathCoords[i + 1][1]) * 0.5;
+    midKm[i] = (cumKm[i] + cumKm[i + 1]) * 0.5;
+    thalwegs[i] = sampleWaterwayThalwegAt(dem, midLon, midLat);
+  }
+
+  const segmentCosts: number[] = new Array(segCount);
+  let sum = 0;
+  for (let i = 0; i < segCount; i++) {
+    // Expand reach window to ~20km total (+/-10km) for stable hydro gradient
+    let lo = i;
+    while (lo > 0 && midKm[i] - midKm[lo] < 10) lo--;
+    let hi = i;
+    while (hi < segCount - 1 && midKm[hi] - midKm[i] < 10) hi++;
+    const reachKm = Math.max(10, midKm[hi] - midKm[lo]);
+    const reachGrad = Math.abs(thalwegs[hi].valleyElev - thalwegs[lo].valleyElev) / reachKm;
+    const c = evaluateWaterwayPointCost(thalwegs[i], reachGrad);
+    segmentCosts[i] = c;
+    sum += c;
+  }
+
+  return {
+    segmentCosts,
+    avgSegmentCost: Number((sum / Math.max(1, segCount)).toFixed(2)),
+  };
+}
+
 export function computeRouteMetrics(
   route: RouteEdge,
   settlementsById: Record<string, Settlement>,
@@ -1203,6 +1321,72 @@ export function computeRouteMetrics(
           [b.lon, b.lat],
         ];
 
+  // Dynamic DEM-derived hydro-geomorphic evaluation for waterways
+  if (route.routeType === 'river_way') {
+    const cumKm: number[] = [0];
+    let totalDistKm = 0;
+    for (let s = 0; s < pts.length - 1; s++) {
+      totalDistKm += haversineKm(pts[s][0], pts[s][1], pts[s + 1][0], pts[s + 1][1]);
+      cumKm.push(totalDistKm);
+    }
+    const denom = Math.max(1e-3, totalDistKm);
+    const sampleCount = Math.max(8, Math.round(totalDistKm / 10) + 1);
+    const wSamples: { d: number; th: WaterwayThalwegSample }[] = [];
+    let segIdx = 0;
+    for (let k = 0; k < sampleCount; k++) {
+      const d = (k / (sampleCount - 1)) * totalDistKm;
+      while (segIdx < pts.length - 2 && cumKm[segIdx + 1] < d) segIdx++;
+      const segLen = Math.max(1e-6, cumKm[segIdx + 1] - cumKm[segIdx]);
+      const t = Math.max(0, Math.min(1, (d - cumKm[segIdx]) / segLen));
+      const lon = pts[segIdx][0] + (pts[segIdx + 1][0] - pts[segIdx][0]) * t;
+      const lat = pts[segIdx][1] + (pts[segIdx + 1][1] - pts[segIdx][1]) * t;
+      wSamples.push({ d, th: sampleWaterwayThalwegAt(dem, lon, lat) });
+    }
+
+    let weightedCostKm = 0;
+    let maxElev = 0;
+    let maxSegCost = 0.55;
+    let rapidsHits = 0;
+    let smoothKm = 0;
+    let moderateKm = 0;
+    let hardKm = 0;
+    const stepKm = totalDistKm / sampleCount;
+
+    for (let k = 0; k < sampleCount; k++) {
+      const prev = wSamples[Math.max(0, k - 1)];
+      const next = wSamples[Math.min(sampleCount - 1, k + 1)];
+      const reachKm = Math.max(10, next.d - prev.d);
+      const reachGrad = Math.abs(next.th.valleyElev - prev.th.valleyElev) / reachKm;
+      const segCost = evaluateWaterwayPointCost(wSamples[k].th, reachGrad);
+
+      if (wSamples[k].th.valleyElev > maxElev) maxElev = wSamples[k].th.valleyElev;
+      if (segCost > maxSegCost) maxSegCost = segCost;
+      if (segCost >= 0.92) rapidsHits++;
+
+      if (segCost < 0.68) smoothKm += stepKm;
+      else if (segCost < 0.92) moderateKm += stepKm;
+      else hardKm += stepKm;
+
+      weightedCostKm += stepKm * segCost;
+    }
+
+    const traversalIndex = weightedCostKm / denom;
+    return {
+      distanceKm: Math.round(totalDistKm),
+      traversalIndex: Number(traversalIndex.toFixed(2)),
+      effectiveCostKm: Math.round(weightedCostKm),
+      maxElevationM: Math.round(maxElev),
+      maxSegmentCost: Number(maxSegCost.toFixed(2)),
+      crossesMountain: rapidsHits >= 2 || maxSegCost >= 1.15,
+      crossesRiver: true,
+      difficultyBreakdown: {
+        smooth: Number((smoothKm / denom).toFixed(2)),
+        moderate: Number((moderateKm / denom).toFixed(2)),
+        hard: Number((hardKm / denom).toFixed(2)),
+      },
+    };
+  }
+
   let totalDistKm = 0;
   let weightedCostKm = 0;
   let maxElev = 0;
@@ -1226,34 +1410,29 @@ export function computeRouteMetrics(
       const lon = lon1 + (lon2 - lon1) * t;
       const lat = lat1 + (lat2 - lat1) * t;
       const sample = sampleHDTraversalCostAt(dem, config, lon, lat, {
-        includeRiverCrossingPenalty: route.routeType !== 'river_way',
+        includeRiverCrossingPenalty: true,
         riverPenaltyScale: 0.45,
       });
 
       if (sample.elev > maxElev) maxElev = sample.elev;
       if (sample.isRiver) riverHits++;
 
-      const segCost = route.routeType === 'river_way' ? 0.65 : sample.cost;
+      const segCost = sample.cost;
       if (segCost > maxSegCost) maxSegCost = segCost;
       if (segCost > 3.2) mtnHits++;
 
-      if (route.routeType === 'river_way') {
-        smoothKm += subKm;
-        weightedCostKm += subKm * 0.62;
-      } else {
-        if (segCost < 1.9) smoothKm += subKm;
-        else if (segCost < 3.5) moderateKm += subKm;
-        else hardKm += subKm;
+      if (segCost < 1.9) smoothKm += subKm;
+      else if (segCost < 3.5) moderateKm += subKm;
+      else hardKm += subKm;
 
-        let stepMult = 1 + (segCost - 1) * 0.48;
-        if (route.routeType === 'mountain_trail') stepMult *= 1.12;
-        weightedCostKm += subKm * stepMult;
-      }
+      let stepMult = 1 + (segCost - 1) * 0.48;
+      if (route.routeType === 'mountain_trail') stepMult *= 1.12;
+      weightedCostKm += subKm * stepMult;
     }
   }
 
   const denom = Math.max(1e-3, totalDistKm);
-  // Distance-weighted mean terrain resistance factor (1.00x = flat plain, <1.0x = waterway, >2.0x = rugged mountain)
+  // Distance-weighted mean terrain resistance factor (1.00x = flat plain, >2.0x = rugged mountain)
   const traversalIndex = weightedCostKm / denom;
 
   return {
@@ -1269,6 +1448,263 @@ export function computeRouteMetrics(
       moderate: Number((moderateKm / denom).toFixed(2)),
       hard: Number((hardKm / denom).toFixed(2)),
     },
+  };
+}
+
+export type RouteProfileLevel =
+  | 'water_smooth'
+  | 'water_moderate'
+  | 'water_hard'
+  | 'smooth'
+  | 'moderate'
+  | 'hard';
+
+export interface RouteProfileSample {
+  distKm: number;
+  lon: number;
+  lat: number;
+  elevM: number;
+  cost: number;
+  isRiver: boolean;
+  level: RouteProfileLevel;
+}
+
+export interface RouteProfileSpan {
+  index: number;
+  startKm: number;
+  endKm: number;
+  lengthKm: number;
+  level: RouteProfileLevel;
+  label: string;
+  avgCost: number;
+  maxCost: number;
+  maxElevM: number;
+  hasRiver: boolean;
+  coords: [number, number][];
+  midLon: number;
+  midLat: number;
+  midDistKm: number;
+  midElevM: number;
+}
+
+export interface RouteProfileChokepoint {
+  id: string;
+  name: string;
+  kind: 'mountain_pass' | 'river_ford';
+  distKm: number;
+  elevM: number;
+}
+
+export interface RouteProfileData {
+  totalKm: number;
+  minElevM: number;
+  maxElevM: number;
+  samples: RouteProfileSample[];
+  spans: RouteProfileSpan[];
+  chokepoints: RouteProfileChokepoint[];
+}
+
+export function getRouteLevelLabel(level: RouteProfileLevel, hasRiver: boolean): string {
+  if (level === 'water_smooth') return '平缓水道';
+  if (level === 'water_moderate') return '急流浅滩';
+  if (level === 'water_hard') return '峡谷险滩';
+  if (level === 'hard') return '崎岖险段';
+  if (level === 'moderate') return hasRiver ? '丘陵涉水' : '丘陵缓阻';
+  return hasRiver ? '平川涉水' : '平川坦途';
+}
+
+export function computeRouteProfile(
+  route: RouteEdge,
+  settlementsById: Record<string, Settlement>,
+  chokepointsOnRoute: Chokepoint[],
+  dem: DEMGrid,
+  config: VoronoiConfig,
+  pathCoords?: [number, number][]
+): RouteProfileData {
+  const a = settlementsById[route.from];
+  const b = settlementsById[route.to];
+  if (!a || !b) {
+    return { totalKm: 0, minElevM: 0, maxElevM: 0, samples: [], spans: [], chokepoints: [] };
+  }
+
+  const pts: [number, number][] =
+    pathCoords && pathCoords.length >= 2
+      ? pathCoords
+      : [
+          [a.lon, a.lat],
+          [b.lon, b.lat],
+        ];
+
+  // Build cumulative distance along polyline vertices
+  const cumKm: number[] = [0];
+  let totalKm = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    totalKm += haversineKm(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+    cumKm.push(totalKm);
+  }
+  if (totalKm <= 1e-3) {
+    return { totalKm: 0, minElevM: 0, maxElevM: 0, samples: [], spans: [], chokepoints: [] };
+  }
+
+  const targetCount = Math.max(24, Math.min(84, Math.round(totalKm / 4.5) + 1));
+  const samples: RouteProfileSample[] = [];
+  let minElevM = Infinity;
+  let maxElevM = -Infinity;
+
+  const isWater = route.routeType === 'river_way';
+  const rawPts: { d: number; lon: number; lat: number }[] = [];
+  let segIdx = 0;
+  for (let k = 0; k < targetCount; k++) {
+    const d = (k / (targetCount - 1)) * totalKm;
+    while (segIdx < pts.length - 2 && cumKm[segIdx + 1] < d) segIdx++;
+    const segLen = Math.max(1e-6, cumKm[segIdx + 1] - cumKm[segIdx]);
+    const t = Math.max(0, Math.min(1, (d - cumKm[segIdx]) / segLen));
+    const lon = pts[segIdx][0] + (pts[segIdx + 1][0] - pts[segIdx][0]) * t;
+    const lat = pts[segIdx][1] + (pts[segIdx + 1][1] - pts[segIdx][1]) * t;
+    rawPts.push({ d, lon, lat });
+  }
+
+  if (isWater) {
+    const thalwegs = rawPts.map((p) => sampleWaterwayThalwegAt(dem, p.lon, p.lat));
+    for (let k = 0; k < targetCount; k++) {
+      let lo = k;
+      while (lo > 0 && rawPts[k].d - rawPts[lo].d < 10) lo--;
+      let hi = k;
+      while (hi < targetCount - 1 && rawPts[hi].d - rawPts[k].d < 10) hi++;
+      const reachKm = Math.max(10, rawPts[hi].d - rawPts[lo].d);
+      const reachGrad = Math.abs(thalwegs[hi].valleyElev - thalwegs[lo].valleyElev) / reachKm;
+      const cost = evaluateWaterwayPointCost(thalwegs[k], reachGrad);
+      const elevM = Math.max(0, Math.round(thalwegs[k].valleyElev));
+      const level: RouteProfileLevel =
+        cost < 0.68 ? 'water_smooth' : cost < 0.92 ? 'water_moderate' : 'water_hard';
+
+      if (elevM < minElevM) minElevM = elevM;
+      if (elevM > maxElevM) maxElevM = elevM;
+
+      samples.push({
+        distKm: Number(rawPts[k].d.toFixed(1)),
+        lon: rawPts[k].lon,
+        lat: rawPts[k].lat,
+        elevM,
+        cost,
+        isRiver: true,
+        level,
+      });
+    }
+  } else {
+    for (let k = 0; k < targetCount; k++) {
+      const { d, lon, lat } = rawPts[k];
+      const hit = sampleHDTraversalCostAt(dem, config, lon, lat, {
+        includeRiverCrossingPenalty: true,
+        riverPenaltyScale: 0.45,
+      });
+      const elevM = Math.max(0, Math.round(hit.elev));
+      const cost = Number(Math.min(12, Math.max(1, hit.cost)).toFixed(2));
+      const level: RouteProfileLevel =
+        cost < 1.9 ? 'smooth' : cost < 3.5 ? 'moderate' : 'hard';
+
+      if (elevM < minElevM) minElevM = elevM;
+      if (elevM > maxElevM) maxElevM = elevM;
+
+      samples.push({
+        distKm: Number(d.toFixed(1)),
+        lon,
+        lat,
+        elevM,
+        cost,
+        isRiver: hit.isRiver,
+        level,
+      });
+    }
+  }
+
+  // Smooth isolated 1-sample classification flickers (unless hard bottleneck or land river crossing)
+  const effectiveLevels: RouteProfileLevel[] = samples.map((s) => s.level);
+  for (let i = 1; i < samples.length - 1; i++) {
+    const prev = effectiveLevels[i - 1];
+    const cur = effectiveLevels[i];
+    const next = effectiveLevels[i + 1];
+    if (
+      prev === next &&
+      cur !== prev &&
+      cur !== 'hard' &&
+      cur !== 'water_hard' &&
+      (isWater || !samples[i].isRiver)
+    ) {
+      effectiveLevels[i] = prev;
+    }
+  }
+
+  // Group into contiguous start-to-end narrative spans
+  const spans: RouteProfileSpan[] = [];
+  let spanStart = 0;
+  while (spanStart < samples.length) {
+    const lvl = effectiveLevels[spanStart];
+    let spanEnd = spanStart;
+    while (spanEnd + 1 < samples.length && effectiveLevels[spanEnd + 1] === lvl) {
+      spanEnd++;
+    }
+    const coordEnd = Math.min(samples.length - 1, spanEnd + 1);
+    const slice = samples.slice(spanStart, coordEnd + 1);
+    const core = samples.slice(spanStart, spanEnd + 1);
+    const startKm = slice[0].distKm;
+    const endKm = slice[slice.length - 1].distKm;
+    const avgCost = core.reduce((acc, s) => acc + s.cost, 0) / Math.max(1, core.length);
+    const maxCost = core.reduce((acc, s) => Math.max(acc, s.cost), 0);
+    const spanMaxElev = core.reduce((acc, s) => Math.max(acc, s.elevM), 0);
+    const hasRiver = core.some((s) => s.isRiver);
+    const midSample = core[Math.floor(core.length / 2)];
+
+    spans.push({
+      index: spans.length,
+      startKm: Math.round(startKm),
+      endKm: Math.round(endKm),
+      lengthKm: Math.max(1, Math.round(endKm - startKm)),
+      level: lvl,
+      label: getRouteLevelLabel(lvl, hasRiver),
+      avgCost: Number(avgCost.toFixed(2)),
+      maxCost: Number(maxCost.toFixed(isWater ? 2 : 1)),
+      maxElevM: spanMaxElev,
+      hasRiver,
+      coords: slice.map((s) => [s.lon, s.lat] as [number, number]),
+      midLon: midSample.lon,
+      midLat: midSample.lat,
+      midDistKm: midSample.distKm,
+      midElevM: midSample.elevM,
+    });
+
+    spanStart = spanEnd + 1;
+  }
+
+  // Project attached chokepoints / fords onto their nearest distance along the profile
+  const projectedCps: RouteProfileChokepoint[] = chokepointsOnRoute
+    .map((cp) => {
+      let bestSample = samples[0];
+      let bestD2 = Infinity;
+      for (const s of samples) {
+        const d2 = (s.lon - cp.lon) ** 2 + (s.lat - cp.lat) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestSample = s;
+        }
+      }
+      return {
+        id: cp.id,
+        name: cp.name,
+        kind: cp.kind,
+        distKm: bestSample.distKm,
+        elevM: bestSample.elevM,
+      };
+    })
+    .sort((x, y) => x.distKm - y.distKm);
+
+  return {
+    totalKm: Math.round(totalKm),
+    minElevM: Number.isFinite(minElevM) ? minElevM : 0,
+    maxElevM: Number.isFinite(maxElevM) ? maxElevM : 0,
+    samples,
+    spans,
+    chokepoints: projectedCps,
   };
 }
 
@@ -1464,6 +1900,10 @@ export function computeVoronoiTerritories(
   const effHillArea = new Float64Array(settlements.length);
   const effMountainArea = new Float64Array(settlements.length);
   const effWaterArea = new Float64Array(settlements.length);
+  const effTriArea = new Float64Array(settlements.length);
+  const effCavalryArea = new Float64Array(settlements.length);
+  const effFarmingArea = new Float64Array(settlements.length);
+  const effCoastlineKm = new Float64Array(settlements.length);
 
   // Pair adjacency accumulators: key = "minIdx_maxIdx"
   const pairStats = new Map<
@@ -1484,9 +1924,10 @@ export function computeVoronoiTerritories(
       rawElevSums[o] += elev * cellKm2;
       if (elev > rawElevMaxs[o]) rawElevMaxs[o] = elev;
 
-      // Accumulate effective habitable territory geomorphology (Hammond/USGS 9km local relief + real marsh/river area)
+      // Accumulate effective habitable territory geomorphology & strategic suitability
       if (distanceCost[idx] <= effectiveCostCap) {
         if (geo) {
+          effCoastlineKm[o] += geo.coastlineKm[idx];
           const hw = geo.habitableWeight[idx];
           if (hw > 0) {
             const wArea = cellKm2 * hw;
@@ -1499,6 +1940,9 @@ export function computeVoronoiTerritories(
             effHillArea[o] += geo.hillFrac[idx] * wArea;
             effMountainArea[o] += geo.mountainFrac[idx] * wArea;
             effWaterArea[o] += geo.waterFrac[idx] * wArea;
+            effTriArea[o] += geo.triAvg[idx] * wArea;
+            effCavalryArea[o] += geo.cavalryAvg[idx] * wArea;
+            effFarmingArea[o] += geo.farmingAvg[idx] * wArea;
           }
         } else if (elev < 2800) {
           effAreaKm2[o] += cellKm2;
@@ -1543,6 +1987,43 @@ export function computeVoronoiTerritories(
         }
       }
       if (isBorder) borderMask[idx] = 1;
+    }
+  }
+
+  // Exact vector polyline clipping of active rivers & canals onto each settlement's effective territory (~0.3ms)
+  const effRiverKm = new Float64Array(settlements.length);
+  const activeRivers = getActiveRivers(config.usePaleoGeography);
+  for (let rIdx = 0; rIdx < activeRivers.length; rIdx++) {
+    const pts = activeRivers[rIdx].points;
+    for (let s = 0; s < pts.length - 1; s++) {
+      const [lo0, la0] = pts[s];
+      const [lo1, la1] = pts[s + 1];
+      const midLat = (la0 + la1) * 0.5;
+      const segKm = Math.hypot(
+        (lo1 - lo0) * 111.32 * Math.cos((midLat * Math.PI) / 180),
+        (la1 - la0) * 110.574
+      );
+      if (segKm <= 0) continue;
+      const steps = Math.max(1, Math.ceil(segKm / 2.5));
+      const stepKm = segKm / steps;
+      for (let k = 0; k < steps; k++) {
+        const t = (k + 0.5) / steps;
+        const lon = lo0 + (lo1 - lo0) * t;
+        const lat = la0 + (la1 - la0) * t;
+        const vx = Math.max(
+          0,
+          Math.min(width - 1, Math.round(((lon - dem.bounds.lonMin) / dLonDeg) * (width - 1)))
+        );
+        const vy = Math.max(
+          0,
+          Math.min(height - 1, Math.round(((dem.bounds.latMax - lat) / dLatDeg) * (height - 1)))
+        );
+        const vIdx = vy * width + vx;
+        const o = ownerIndex[vIdx];
+        if (o >= 0 && distanceCost[vIdx] <= effectiveCostCap) {
+          effRiverKm[o] += stepKm;
+        }
+      }
     }
   }
 
@@ -1620,6 +2101,22 @@ export function computeVoronoiTerritories(
     const terrainComposition = hasEff
       ? normalizeFourWay(effPlainArea[i], effHillArea[i], effMountainArea[i], effWaterArea[i])
       : { plain: 0, hill: 0, mountain: 1, water: 0 };
+
+    const avgTriM = hasEff && geo ? Math.round(effTriArea[i] / effAreaKm2[i]) : 180;
+    const defenseRuggedness = Math.min(
+      100,
+      Math.max(0, Math.round((Math.log1p(avgTriM / 20) / Math.log1p(340 / 20)) * 100))
+    );
+    const cavalrySuitability =
+      hasEff && geo ? Math.min(100, Math.max(0, Math.round((effCavalryArea[i] / effAreaKm2[i]) * 100))) : 0;
+    const farmingSuitability =
+      hasEff && geo ? Math.min(100, Math.max(0, Math.round((effFarmingArea[i] / effAreaKm2[i]) * 100))) : 0;
+    const navigableRiverKm = Math.round(effRiverKm[i]);
+    const riverDensityPer1000Km2 = Number(((effRiverKm[i] / Math.max(1, areaKm2)) * 1000).toFixed(1));
+    // Suppress 1-2px estuary sliver noise (<15km) so inland cities never falsely report as coastal
+    const rawCoastKm = effCoastlineKm[i];
+    const coastlineKm = rawCoastKm >= 15 ? Math.round(rawCoastKm) : 0;
+
     const polygonCoords = traceTerritoryPolygon(ownerIndex, i, width, height, dem);
     statsById[s.id] = {
       settlementId: s.id,
@@ -1629,6 +2126,16 @@ export function computeVoronoiTerritories(
       avgElevationM: avgElev,
       maxElevationM: maxElev,
       terrainComposition,
+      derivedMetrics: {
+        cavalrySuitability,
+        farmingSuitability,
+        defenseRuggedness,
+        avgTriM,
+        navigableRiverKm,
+        riverDensityPer1000Km2,
+        coastlineKm,
+        isCoastal: coastlineKm > 0,
+      },
       polygonCoords,
       adjacencies: adjByIdx[i].sort((a, b) => b.borderLengthPx - a.borderLengthPx),
     };
@@ -1645,3 +2152,570 @@ export function computeVoronoiTerritories(
     computeTimeMs: Number((performance.now() - t0).toFixed(1)),
   };
 }
+
+// ============================================================================
+// NATURAL RIVER & LAKE/MARSH HYDROLOGY ANALYTICS (SRTM + GEODESIC)
+// ============================================================================
+
+export type RiverSlopeBand = 'low' | 'medium' | 'steep' | 'extreme';
+
+/**
+ * Continuous dark-cartography color ramp for objective river slope gradient (m/km):
+ * 0.0 (sky cyan) -> 0.4 (teal) -> 1.1 (warm amber) -> 2.4 (orange) -> >=4.5 (coral red).
+ */
+export function gradientToSlopeHex(gradientMPerKm: number): string {
+  const g = Math.max(0, Number.isFinite(gradientMPerKm) ? gradientMPerKm : 0);
+  const stops: [number, [number, number, number]][] = [
+    [0.0, [56, 189, 248]], // #38BDF8 sky cyan
+    [0.4, [45, 212, 191]], // #2DD4BF teal
+    [1.1, [251, 191, 36]], // #FBBF24 amber
+    [2.4, [249, 115, 22]], // #F97316 orange
+    [4.5, [239, 68, 68]], // #EF4444 coral red
+  ];
+  let rgb: [number, number, number] = stops[stops.length - 1][1];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [g0, c0] = stops[i];
+    const [g1, c1] = stops[i + 1];
+    if (g <= g1) {
+      const t = Math.max(0, Math.min(1, (g - g0) / Math.max(1e-6, g1 - g0)));
+      rgb = [
+        Math.round(c0[0] + (c1[0] - c0[0]) * t),
+        Math.round(c0[1] + (c1[1] - c0[1]) * t),
+        Math.round(c0[2] + (c1[2] - c0[2]) * t),
+      ];
+      break;
+    }
+  }
+  return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export interface RiverProfileSample {
+  lon: number;
+  lat: number;
+  distKm: number;
+  elevM: number;
+  gradientMPerKm: number;
+  slopeBand: RiverSlopeBand;
+}
+
+export interface RiverReachSpan {
+  index: number;
+  startKm: number;
+  endKm: number;
+  lengthKm: number;
+  startElevM: number;
+  endElevM: number;
+  dropM: number;
+  avgGradientMPerKm: number;
+  slopeBand: RiverSlopeBand;
+  coords: [number, number][];
+  segmentColors: string[];
+  midLon: number;
+  midLat: number;
+  midElevM: number;
+}
+
+export interface RiverFordPin {
+  id: string;
+  name: string;
+  tier: Chokepoint['tier'];
+  distKm: number;
+  elevM: number;
+  lon: number;
+  lat: number;
+}
+
+export interface RiverHydrologyMetrics {
+  lengthKm: number;
+  highElevM: number;
+  lowElevM: number;
+  elevationDropM: number;
+  avgGradientMPerKm: number;
+  maxGradientMPerKm: number;
+  traversedSettlementIds: string[];
+  nearbyFords: Chokepoint[];
+  overlappingWaterRoutes: RouteEdge[];
+  samples: RiverProfileSample[];
+  reaches: RiverReachSpan[];
+  fordPins: RiverFordPin[];
+  slopeBreakdown: { low: number; medium: number; steep: number; extreme: number };
+}
+
+export interface MarshHydrologyMetrics {
+  areaKm2: number;
+  perimeterKm: number;
+  avgElevM: number;
+  adjacentSettlementIds: string[];
+  nearbyFords: Chokepoint[];
+}
+
+function minDistKmPointToPolyline(
+  lon: number,
+  lat: number,
+  pts: [number, number][]
+): number {
+  if (pts.length === 0) return Infinity;
+  if (pts.length === 1) return haversineKm(lon, lat, pts[0][0], pts[0][1]);
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  let bestKm = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay] = pts[i];
+    const [bx, by] = pts[i + 1];
+    const dx = (bx - ax) * cosLat;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 1e-10) {
+      t = Math.max(0, Math.min(1, (((lon - ax) * cosLat) * dx + (lat - ay) * dy) / lenSq));
+    }
+    const px = ax + t * (bx - ax);
+    const py = ay + t * (by - ay);
+    const d = haversineKm(lon, lat, px, py);
+    if (d < bestKm) bestKm = d;
+  }
+  return bestKm;
+}
+
+function projectPointDistAlongPolyline(
+  lon: number,
+  lat: number,
+  pts: [number, number][],
+  cumKm: number[]
+): { distKm: number; minKm: number } {
+  if (pts.length === 0) return { distKm: 0, minKm: Infinity };
+  if (pts.length === 1) return { distKm: 0, minKm: haversineKm(lon, lat, pts[0][0], pts[0][1]) };
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  let bestKm = Infinity;
+  let bestDistKm = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay] = pts[i];
+    const [bx, by] = pts[i + 1];
+    const dx = (bx - ax) * cosLat;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 1e-10) {
+      t = Math.max(0, Math.min(1, (((lon - ax) * cosLat) * dx + (lat - ay) * dy) / lenSq));
+    }
+    const px = ax + t * (bx - ax);
+    const py = ay + t * (by - ay);
+    const d = haversineKm(lon, lat, px, py);
+    if (d < bestKm) {
+      bestKm = d;
+      bestDistKm = cumKm[i] + (cumKm[i + 1] - cumKm[i]) * t;
+    }
+  }
+  return { distKm: bestDistKm, minKm: bestKm };
+}
+
+function classifySlopeBand(gradientMPerKm: number, isCanal: boolean): RiverSlopeBand {
+  if (isCanal) return 'low';
+  if (gradientMPerKm >= 3.0) return 'extreme';
+  if (gradientMPerKm >= 1.2) return 'steep';
+  if (gradientMPerKm >= 0.4) return 'medium';
+  return 'low';
+}
+
+export function computeRiverHydrologyMetrics(
+  river: LinearFeature,
+  dem: DEMGrid,
+  voronoi: VoronoiResult,
+  settlements: Settlement[],
+  chokepoints: Chokepoint[],
+  routes: RouteEdge[],
+  routePaths: Record<string, [number, number][]>
+): RiverHydrologyMetrics {
+  const rawPts = river.points;
+  const startRawElev =
+    rawPts.length > 0
+      ? Math.max(0, Math.round(sampleWaterwayThalwegAt(dem, rawPts[0][0], rawPts[0][1]).valleyElev))
+      : 0;
+  const endRawElev =
+    rawPts.length > 0
+      ? Math.max(
+          0,
+          Math.round(
+            sampleWaterwayThalwegAt(dem, rawPts[rawPts.length - 1][0], rawPts[rawPts.length - 1][1])
+              .valleyElev
+          )
+        )
+      : 0;
+
+  // Always orient polyline Upstream (Source) -> Downstream (Mouth)
+  const pts: [number, number][] =
+    rawPts.length >= 2 && startRawElev < endRawElev - 15 ? [...rawPts].reverse() : rawPts;
+
+  const rawCumKm: number[] = [0];
+  let lengthKm = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    lengthKm += haversineKm(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+    rawCumKm.push(lengthKm);
+  }
+
+  const isCanal = river.riverTier === 'canal';
+
+  // Fine longitudinal resampling (~8 km step, 32..120 points) from Source -> Mouth
+  const sampleCount = Math.max(32, Math.min(120, Math.round(lengthKm / 8) + 1));
+  const resampledPts: { lon: number; lat: number; distKm: number }[] = [];
+  if (pts.length >= 2 && lengthKm > 0) {
+    let segIdx = 0;
+    for (let s = 0; s < sampleCount; s++) {
+      const targetKm = (s / (sampleCount - 1)) * lengthKm;
+      while (segIdx < rawCumKm.length - 2 && rawCumKm[segIdx + 1] < targetKm) {
+        segIdx++;
+      }
+      const segLen = Math.max(1e-6, rawCumKm[segIdx + 1] - rawCumKm[segIdx]);
+      const t = Math.max(0, Math.min(1, (targetKm - rawCumKm[segIdx]) / segLen));
+      resampledPts.push({
+        lon: pts[segIdx][0] + (pts[segIdx + 1][0] - pts[segIdx][0]) * t,
+        lat: pts[segIdx][1] + (pts[segIdx + 1][1] - pts[segIdx][1]) * t,
+        distKm: targetKm,
+      });
+    }
+  } else if (pts.length === 1) {
+    resampledPts.push({ lon: pts[0][0], lat: pts[0][1], distKm: 0 });
+  }
+
+  // Sample real SRTM valley thalweg at every longitudinal point + 3-point light smoothing
+  const rawThalwegs = resampledPts.map((p) => sampleWaterwayThalwegAt(dem, p.lon, p.lat));
+  const preSmoothElevs = rawThalwegs.map((tw, i) => {
+    const prev = rawThalwegs[Math.max(0, i - 1)].valleyElev;
+    const next = rawThalwegs[Math.min(rawThalwegs.length - 1, i + 1)].valleyElev;
+    return Math.max(0, prev * 0.25 + tw.valleyElev * 0.5 + next * 0.25);
+  });
+
+  // Hydrological PAVA (Pool Adjacent Violators) non-increasing conditioning:
+  // A natural river flows downhill from source to mouth; removes coarse SRTM canyon-rim uphill artifacts
+  // while preserving true downstream drop & step transitions (L2-optimal monotone fit).
+  const blocks: { sum: number; count: number; start: number; end: number }[] = [];
+  for (let i = 0; i < preSmoothElevs.length; i++) {
+    blocks.push({ sum: preSmoothElevs[i], count: 1, start: i, end: i });
+    while (blocks.length >= 2) {
+      const last = blocks[blocks.length - 1];
+      const prev = blocks[blocks.length - 2];
+      if (prev.sum / prev.count < last.sum / last.count) {
+        prev.sum += last.sum;
+        prev.count += last.count;
+        prev.end = last.end;
+        blocks.pop();
+      } else {
+        break;
+      }
+    }
+  }
+  const smoothElevs = new Array<number>(preSmoothElevs.length);
+  for (const b of blocks) {
+    const avg = Math.max(0, Math.round(b.sum / b.count));
+    for (let i = b.start; i <= b.end; i++) smoothElevs[i] = avg;
+  }
+
+  // Compute local downstream slope gradient over a ±12km window, then 3-point smooth for continuous color transitions
+  const rawGradients = resampledPts.map((p, i) => {
+    let leftIdx = i;
+    while (leftIdx > 0 && p.distKm - resampledPts[leftIdx].distKm < 12) leftIdx--;
+    let rightIdx = i;
+    while (
+      rightIdx < resampledPts.length - 1 &&
+      resampledPts[rightIdx].distKm - p.distKm < 12
+    ) {
+      rightIdx++;
+    }
+    const winKm = Math.max(10, resampledPts[rightIdx].distKm - resampledPts[leftIdx].distKm);
+    const dropWindow = Math.max(0, smoothElevs[leftIdx] - smoothElevs[rightIdx]);
+    return dropWindow / winKm;
+  });
+
+  const samples: RiverProfileSample[] = resampledPts.map((p, i) => {
+    const prevG = rawGradients[Math.max(0, i - 1)];
+    const curG = rawGradients[i];
+    const nextG = rawGradients[Math.min(rawGradients.length - 1, i + 1)];
+    const smoothedG = prevG * 0.22 + curG * 0.56 + nextG * 0.22;
+    const gradientMPerKm = Number(Math.max(smoothedG, curG * 0.85).toFixed(2));
+    return {
+      lon: p.lon,
+      lat: p.lat,
+      distKm: Number(p.distKm.toFixed(1)),
+      elevM: smoothElevs[i],
+      gradientMPerKm,
+      slopeBand: classifySlopeBand(gradientMPerKm, isCanal),
+    };
+  });
+
+  // Smooth isolated 1-sample classification flickers (preserving extreme canyon drops)
+  const effectiveBands: RiverSlopeBand[] = samples.map((s) => s.slopeBand);
+  for (let i = 1; i < effectiveBands.length - 1; i++) {
+    if (
+      effectiveBands[i - 1] === effectiveBands[i + 1] &&
+      effectiveBands[i] !== effectiveBands[i - 1] &&
+      effectiveBands[i] !== 'extreme'
+    ) {
+      effectiveBands[i] = effectiveBands[i - 1];
+    }
+  }
+
+  const highElevM =
+    samples.length > 0 ? Math.max(...samples.map((s) => s.elevM)) : Math.max(startRawElev, endRawElev);
+  const lowElevM =
+    samples.length > 0 ? Math.min(...samples.map((s) => s.elevM)) : Math.min(startRawElev, endRawElev);
+  const elevationDropM = Math.max(0, highElevM - lowElevM);
+  const avgGradientMPerKm = Number((elevationDropM / Math.max(1, lengthKm)).toFixed(2));
+  const maxGradientMPerKm =
+    samples.length > 0 ? Number(Math.max(...samples.map((s) => s.gradientMPerKm)).toFixed(2)) : 0;
+
+  // Group consecutive samples by objective slope band into contiguous elevation/gradient reaches
+  interface RawReachGroup {
+    startIdx: number;
+    endIdx: number;
+    slopeBand: RiverSlopeBand;
+  }
+  const rawGroups: RawReachGroup[] = [];
+  for (let i = 0; i < samples.length - 1; i++) {
+    const band = effectiveBands[i];
+    const last = rawGroups[rawGroups.length - 1];
+    if (last && last.slopeBand === band) {
+      last.endIdx = i + 1;
+    } else {
+      rawGroups.push({
+        startIdx: i,
+        endIdx: i + 1,
+        slopeBand: band,
+      });
+    }
+  }
+
+  // Absorb tiny micro-slivers only (capped at 55 km so long rivers preserve real canyons/transitions)
+  const minSpanKm = Math.min(55, Math.max(18, lengthKm * 0.045));
+  while (rawGroups.length > 1) {
+    let shortestIdx = -1;
+    let shortestKm = Infinity;
+    for (let g = 0; g < rawGroups.length; g++) {
+      const grp = rawGroups[g];
+      const km = samples[grp.endIdx].distKm - samples[grp.startIdx].distKm;
+      if (km < shortestKm) {
+        shortestKm = km;
+        shortestIdx = g;
+      }
+    }
+    if (shortestIdx < 0 || shortestKm >= minSpanKm) break;
+
+    const prev = shortestIdx > 0 ? rawGroups[shortestIdx - 1] : null;
+    const next = shortestIdx < rawGroups.length - 1 ? rawGroups[shortestIdx + 1] : null;
+    const cur = rawGroups[shortestIdx];
+    const prevKm = prev ? samples[prev.endIdx].distKm - samples[prev.startIdx].distKm : -1;
+    const nextKm = next ? samples[next.endIdx].distKm - samples[next.startIdx].distKm : -1;
+
+    if (prev !== null && (next === null || prevKm >= nextKm)) {
+      prev.endIdx = cur.endIdx;
+      rawGroups.splice(shortestIdx, 1);
+    } else if (next) {
+      next.startIdx = cur.startIdx;
+      rawGroups.splice(shortestIdx, 1);
+    } else {
+      break;
+    }
+    for (let g = rawGroups.length - 1; g > 0; g--) {
+      if (rawGroups[g].slopeBand === rawGroups[g - 1].slopeBand) {
+        rawGroups[g - 1].endIdx = rawGroups[g].endIdx;
+        rawGroups.splice(g, 1);
+      }
+    }
+  }
+
+  const reaches: RiverReachSpan[] = rawGroups.map((grp, idx) => {
+    const startS = samples[grp.startIdx];
+    const endS = samples[grp.endIdx];
+    const midIdx = Math.floor((grp.startIdx + grp.endIdx) / 2);
+    const midS = samples[midIdx];
+    const spanLenKm = Math.max(1, Math.round(endS.distKm - startS.distKm));
+    const dropM = Math.max(0, startS.elevM - endS.elevM);
+    const spanGrad = Number((dropM / Math.max(1, endS.distKm - startS.distKm)).toFixed(2));
+    const coords: [number, number][] = [];
+    const segmentColors: string[] = [];
+    for (let k = grp.startIdx; k <= grp.endIdx; k++) {
+      coords.push([samples[k].lon, samples[k].lat]);
+      if (k < grp.endIdx) {
+        const segG = (samples[k].gradientMPerKm + samples[k + 1].gradientMPerKm) * 0.5;
+        segmentColors.push(gradientToSlopeHex(isCanal ? 0 : segG));
+      }
+    }
+    return {
+      index: idx,
+      startKm: Math.round(startS.distKm),
+      endKm: Math.round(endS.distKm),
+      lengthKm: spanLenKm,
+      startElevM: startS.elevM,
+      endElevM: endS.elevM,
+      dropM,
+      avgGradientMPerKm: spanGrad,
+      slopeBand: grp.slopeBand,
+      coords,
+      segmentColors,
+      midLon: midS.lon,
+      midLat: midS.lat,
+      midElevM: midS.elevM,
+    };
+  });
+
+  let lowKm = 0;
+  let medKm = 0;
+  let steepKm = 0;
+  let extremeKm = 0;
+  for (const rc of reaches) {
+    if (rc.slopeBand === 'low') lowKm += rc.lengthKm;
+    else if (rc.slopeBand === 'medium') medKm += rc.lengthKm;
+    else if (rc.slopeBand === 'steep') steepKm += rc.lengthKm;
+    else extremeKm += rc.lengthKm;
+  }
+  const totalReachKm = Math.max(1, lowKm + medKm + steepKm + extremeKm);
+  const slopeBreakdown = {
+    low: Number((lowKm / totalReachKm).toFixed(2)),
+    medium: Number((medKm / totalReachKm).toFixed(2)),
+    steep: Number((steepKm / totalReachKm).toFixed(2)),
+    extreme: Number((extremeKm / totalReachKm).toFixed(2)),
+  };
+
+  // Traversed settlement territories along river
+  const traversedSettlementIds: string[] = [];
+  const seenSettlement = new Set<string>();
+  for (const s of samples) {
+    const [gx, gy] = lonLatToGrid(s.lon, s.lat, voronoi.width, voronoi.height, dem.bounds);
+    const ix = Math.max(0, Math.min(voronoi.width - 1, Math.round(gx)));
+    const iy = Math.max(0, Math.min(voronoi.height - 1, Math.round(gy)));
+    const owner = voronoi.ownerIndex[iy * voronoi.width + ix];
+    if (owner >= 0 && settlements[owner]) {
+      const sid = settlements[owner].id;
+      if (!seenSettlement.has(sid)) {
+        seenSettlement.add(sid);
+        traversedSettlementIds.push(sid);
+      }
+    }
+  }
+
+  // River fords situated along / adjacent to this river (<= 30 km) + projected km on profile
+  const nearbyFords: Chokepoint[] = [];
+  const fordPins: RiverFordPin[] = [];
+  for (const cp of chokepoints) {
+    if (cp.kind !== 'river_ford') continue;
+    const proj = projectPointDistAlongPolyline(cp.lon, cp.lat, pts, rawCumKm);
+    if (proj.minKm <= 30) {
+      nearbyFords.push(cp);
+      let elevAtFord = lowElevM;
+      if (samples.length > 0) {
+        let closest = samples[0];
+        let minDiff = Math.abs(samples[0].distKm - proj.distKm);
+        for (const s of samples) {
+          const d = Math.abs(s.distKm - proj.distKm);
+          if (d < minDiff) {
+            minDiff = d;
+            closest = s;
+          }
+        }
+        elevAtFord = closest.elevM;
+      }
+      fordPins.push({
+        id: cp.id,
+        name: cp.name,
+        tier: cp.tier,
+        distKm: Math.round(proj.distKm),
+        elevM: elevAtFord,
+        lon: cp.lon,
+        lat: cp.lat,
+      });
+    }
+  }
+  fordPins.sort((a, b) => a.distKm - b.distKm);
+
+  // Manual river_way routes running along this natural river
+  const overlappingWaterRoutes = routes.filter((r) => {
+    if (r.routeType !== 'river_way') return false;
+    const rp = routePaths[r.id];
+    if (!rp || rp.length < 2) return false;
+    let hits = 0;
+    const step = Math.max(1, Math.floor(rp.length / 8));
+    for (let i = 0; i < rp.length; i += step) {
+      if (minDistKmPointToPolyline(rp[i][0], rp[i][1], pts) <= 22) hits++;
+    }
+    return hits >= 2;
+  });
+
+  return {
+    lengthKm: Math.round(lengthKm),
+    highElevM,
+    lowElevM,
+    elevationDropM,
+    avgGradientMPerKm,
+    maxGradientMPerKm,
+    traversedSettlementIds,
+    nearbyFords,
+    overlappingWaterRoutes,
+    samples,
+    reaches,
+    fordPins,
+    slopeBreakdown,
+  };
+}
+
+export function computeMarshHydrologyMetrics(
+  marsh: MarshZone,
+  dem: DEMGrid,
+  voronoi: VoronoiResult,
+  settlements: Settlement[],
+  chokepoints: Chokepoint[]
+): MarshHydrologyMetrics {
+  const poly = marsh.polygon;
+  const n = poly.length;
+
+  // Geodesic perimeter (km)
+  let perimeterKm = 0;
+  for (let i = 0; i < n; i++) {
+    const next = poly[(i + 1) % n];
+    perimeterKm += haversineKm(poly[i][0], poly[i][1], next[0], next[1]);
+  }
+
+  // Geodesic polygon area (km², Shoelace scaled by local cos(lat))
+  const cosLat = Math.cos((marsh.lat * Math.PI) / 180);
+  const kmPerLon = 111.32 * cosLat;
+  const kmPerLat = 110.57;
+  let twiceArea = 0;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % n];
+    twiceArea += x1 * kmPerLon * (y2 * kmPerLat) - x2 * kmPerLon * (y1 * kmPerLat);
+  }
+  const areaKm2 = Math.round(Math.abs(twiceArea) * 0.5);
+
+  const avgElevM = Math.max(0, Math.round(sampleWaterwayThalwegAt(dem, marsh.lon, marsh.lat).valleyElev));
+
+  // Adjacent settlement territories around centroid & shoreline vertices
+  const adjacentSettlementIds: string[] = [];
+  const seen = new Set<string>();
+  const sampleCoords: [number, number][] = [[marsh.lon, marsh.lat], ...poly];
+  for (const [lon, lat] of sampleCoords) {
+    const [gx, gy] = lonLatToGrid(lon, lat, voronoi.width, voronoi.height, dem.bounds);
+    const ix = Math.max(0, Math.min(voronoi.width - 1, Math.round(gx)));
+    const iy = Math.max(0, Math.min(voronoi.height - 1, Math.round(gy)));
+    const owner = voronoi.ownerIndex[iy * voronoi.width + ix];
+    if (owner >= 0 && settlements[owner]) {
+      const sid = settlements[owner].id;
+      if (!seen.has(sid)) {
+        seen.add(sid);
+        adjacentSettlementIds.push(sid);
+      }
+    }
+  }
+
+  // Fords near shoreline (<= 45 km)
+  const closedPoly: [number, number][] = n > 0 ? [...poly, poly[0]] : [];
+  const nearbyFords = chokepoints.filter(
+    (cp) => cp.kind === 'river_ford' && minDistKmPointToPolyline(cp.lon, cp.lat, closedPoly) <= 45
+  );
+
+  return {
+    areaKm2,
+    perimeterKm: Math.round(perimeterKm),
+    avgElevM,
+    adjacentSettlementIds,
+    nearbyFords,
+  };
+}
+

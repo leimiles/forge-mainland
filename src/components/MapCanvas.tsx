@@ -8,6 +8,8 @@ import {
   getSettlementDisplayName,
   getSettlementGeoRegionId,
   inferGeoRegionFromLonLat,
+  isPresetHistoricalChokepoint,
+  isPresetHistoricalSettlement,
 } from '../data/warringStatesData';
 import { getActiveRivers, getCoastlinePoints, lonLatToGrid } from '../engine/demGenerator';
 import { GpuMapRenderer } from '../engine/gpuMapRenderer';
@@ -18,6 +20,7 @@ import {
   FactionLabelItem,
   GeoRegionLabelItem,
   hitTestVectorScene,
+  hitTestVectorSceneCandidates,
   lonLatToWorld,
   MAX_ZOOM,
   snapScreenToVisibleWaterway,
@@ -44,6 +47,7 @@ import {
   LayerVisibility,
   MapRenderMode,
   RouteEdge,
+  RouteProfileProbe,
   SelectedEntity,
   Settlement,
   ToolMode,
@@ -117,6 +121,7 @@ interface MapCanvasProps {
   renderMode: MapRenderMode;
   toolMode: ToolMode;
   selected: SelectedEntity;
+  routeProfileProbe?: RouteProfileProbe | null;
   cameraTarget: CameraTarget | null;
   onSelect: (entity: SelectedEntity) => void;
   onMoveSettlement: (id: string, lon: number, lat: number) => void;
@@ -173,7 +178,7 @@ const CursorTelemetryBar = React.memo(
             );
           })()
         ) : (
-          <span className="font-sans">移动鼠标探查 DEM 海拔、通行阻力与地理归属 · 拖拽城池可实时校准</span>
+          <span className="font-sans">移动鼠标探查 DEM 海拔、通行阻力与地理归属 · 史实点位已锁定，自定义点位可拖拽</span>
         )}
       </div>
     );
@@ -193,6 +198,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   renderMode,
   toolMode,
   selected,
+  routeProfileProbe,
   cameraTarget,
   onSelect,
   onMoveSettlement,
@@ -226,6 +232,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     initialized: false,
   });
   const hoveredRouteIdRef = useRef<string | null>(null);
+  const hoveredWaterFeatureRef = useRef<{ kind: 'river' | 'marsh'; id: string } | null>(null);
   const placementPreviewRef = useRef<{ wx: number; wy: number; kind: ChokepointKind } | null>(null);
   const frameRafRef = useRef<number | null>(null);
   const pendingWheelRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
@@ -244,6 +251,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const dragStateRef = useRef<{
     type: 'pan' | 'settlement' | 'chokepoint' | null;
     id?: string;
+    pendingClickHits?: Array<
+      | { kind: 'route'; id: string }
+      | { kind: 'river'; id: string }
+      | { kind: 'marsh'; id: string }
+    >;
     startClientX: number;
     startClientY: number;
     startPanX: number;
@@ -822,6 +834,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     renderMode,
     toolMode,
     selected,
+    routeProfileProbe,
     connectStartId,
     showProfile,
     profileLat,
@@ -843,6 +856,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     renderMode,
     toolMode,
     selected,
+    routeProfileProbe,
     connectStartId,
     showProfile,
     profileLat,
@@ -878,7 +892,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       selected: s.selected,
       connectStartId: s.connectStartId,
       hoveredRouteId: hoveredRouteIdRef.current,
+      hoveredWaterFeature: hoveredWaterFeatureRef.current,
       placementPreview: placementPreviewRef.current,
+      routeProfileProbe: s.routeProfileProbe,
       showProfile: s.showProfile,
       profileLat: s.profileLat,
     };
@@ -1076,6 +1092,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     renderMode,
     toolMode,
     connectStartId,
+    routeProfileProbe,
     showProfile,
     profileLat,
     scheduleFrame,
@@ -1234,27 +1251,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
 
     const [sx, sy] = clientToLocal(e.clientX, e.clientY);
-    const hit = hitTestVectorScene(sx, sy, buildVectorSceneState());
+    const candidates = hitTestVectorSceneCandidates(sx, sy, buildVectorSceneState());
+    const topHit = candidates[0] ?? null;
 
-    if (hit) {
-      if (hit.kind === 'settlement') {
+    if (topHit) {
+      if (topHit.kind === 'settlement') {
         if (toolMode === 'connect_route') {
           if (!connectStartId) {
-            setConnectStartId(hit.id);
-            onSelect({ kind: 'settlement', id: hit.id });
-          } else if (connectStartId === hit.id) {
+            setConnectStartId(topHit.id);
+            onSelect({ kind: 'settlement', id: topHit.id });
+          } else if (connectStartId === topHit.id) {
             setConnectStartId(null);
           } else {
-            onToggleRoute(connectStartId, hit.id);
+            onToggleRoute(connectStartId, topHit.id);
             setConnectStartId(null);
           }
           return;
         }
-        onSelect({ kind: 'settlement', id: hit.id });
-        if (toolMode === 'select') {
+        onSelect({ kind: 'settlement', id: topHit.id });
+        if (toolMode === 'select' && !isPresetHistoricalSettlement(topHit.id)) {
           dragStateRef.current = {
             type: 'settlement',
-            id: hit.id,
+            id: topHit.id,
             startClientX: e.clientX,
             startClientY: e.clientY,
             startPanX: cameraRef.current.panX,
@@ -1267,12 +1285,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         return;
       }
 
-      if (hit.kind === 'chokepoint') {
-        onSelect({ kind: 'chokepoint', id: hit.id });
-        if (toolMode === 'select') {
+      if (topHit.kind === 'chokepoint') {
+        onSelect({ kind: 'chokepoint', id: topHit.id });
+        if (toolMode === 'select' && !isPresetHistoricalChokepoint(topHit.id)) {
           dragStateRef.current = {
             type: 'chokepoint',
-            id: hit.id,
+            id: topHit.id,
             startClientX: e.clientX,
             startClientY: e.clientY,
             startPanX: cameraRef.current.panX,
@@ -1282,18 +1300,25 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           isInteractingRef.current = true;
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         }
-        return;
-      }
-
-      if (hit.kind === 'route') {
-        onSelect({ kind: 'route', id: hit.id });
         return;
       }
     }
 
-    // Empty map background -> pan (strictly bounded to viewport; click selects territory)
+    // Unified click-to-select + drag-to-pan for routes, natural rivers, lakes/marshes, and open territory.
+    // Cursor stays unchanged until movement exceeds the 5px drag threshold so crisp clicks never flicker to grabbing.
+    const pendingClickHits = candidates.filter(
+      (
+        c
+      ): c is
+        | { kind: 'route'; id: string }
+        | { kind: 'river'; id: string }
+        | { kind: 'marsh'; id: string } =>
+        c.kind === 'route' || c.kind === 'river' || c.kind === 'marsh'
+    );
+
     dragStateRef.current = {
       type: 'pan',
+      pendingClickHits: pendingClickHits.length > 0 ? pendingClickHits : undefined,
       startClientX: e.clientX,
       startClientY: e.clientY,
       startPanX: cameraRef.current.panX,
@@ -1301,9 +1326,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       moved: false,
     };
     isInteractingRef.current = true;
-    if (containerRef.current && canPanCamera(cameraRef.current)) {
-      containerRef.current.style.cursor = 'grabbing';
-    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
 
@@ -1313,9 +1335,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (drag.type) {
       const dx = e.clientX - drag.startClientX;
       const dy = e.clientY - drag.startClientY;
-      if (Math.hypot(dx, dy) > 3) drag.moved = true;
 
       if (drag.type === 'pan') {
+        if (!drag.moved) {
+          if (Math.hypot(dx, dy) <= 5) return;
+          drag.moved = true;
+          // Rebase start anchor at threshold crossing so panning begins smoothly without a 5px jump
+          drag.startClientX = e.clientX;
+          drag.startClientY = e.clientY;
+          drag.startPanX = cameraRef.current.panX;
+          drag.startPanY = cameraRef.current.panY;
+          if (containerRef.current && canPanCamera(cameraRef.current)) {
+            containerRef.current.style.cursor = 'grabbing';
+          }
+          return;
+        }
         const cam = cameraRef.current;
         const rawPanX = drag.startPanX + dx;
         const rawPanY = drag.startPanY + dy;
@@ -1334,9 +1368,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         return;
       }
 
+      if (Math.hypot(dx, dy) > 3) drag.moved = true;
+
       const [wx, wy] = clientToWorld(e.clientX, e.clientY);
       const [lon, lat] = worldToLonLat(wx, wy);
-      if (drag.type === 'settlement' && drag.id) {
+      if (drag.type === 'settlement' && drag.id && !isPresetHistoricalSettlement(drag.id)) {
         const clampedLon = Math.max(CHINA_BOUNDS.lonMin + 0.2, Math.min(CHINA_BOUNDS.lonMax - 0.2, lon));
         const clampedLat = Math.max(CHINA_BOUNDS.latMin + 0.2, Math.min(CHINA_BOUNDS.latMax - 0.2, lat));
         pendingDragMoveRef.current = {
@@ -1345,7 +1381,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           lon: Number(clampedLon.toFixed(3)),
           lat: Number(clampedLat.toFixed(3)),
         };
-      } else if (drag.type === 'chokepoint' && drag.id) {
+      } else if (drag.type === 'chokepoint' && drag.id && !isPresetHistoricalChokepoint(drag.id)) {
         const draggedCp = chokepoints.find((c) => c.id === drag.id);
         if (draggedCp?.kind === 'river_ford') {
           // 津渡不可自由拖拽，只能沿连通水路航道曲线平滑滑动
@@ -1405,10 +1441,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         const scene = buildVectorSceneState();
         const hit = hitTestVectorScene(sx, sy, scene);
 
-        // Update route hover highlight directly without React state
+        // Update route & natural river/lake hover highlights directly without React state
         const nextHoverRoute = hit?.kind === 'route' ? hit.id : null;
-        if (nextHoverRoute !== hoveredRouteIdRef.current) {
+        const nextHoverWater =
+          hit && (hit.kind === 'river' || hit.kind === 'marsh') ? hit : null;
+        const prevWater = hoveredWaterFeatureRef.current;
+        const waterChanged =
+          (prevWater?.kind ?? null) !== (nextHoverWater?.kind ?? null) ||
+          (prevWater?.id ?? null) !== (nextHoverWater?.id ?? null);
+        if (nextHoverRoute !== hoveredRouteIdRef.current || waterChanged) {
           hoveredRouteIdRef.current = nextHoverRoute;
+          hoveredWaterFeatureRef.current = nextHoverWater;
           scheduleFrame();
         }
 
@@ -1514,10 +1557,29 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const drag = dragStateRef.current;
     isInteractingRef.current = false;
     if (containerRef.current && drag.type === 'pan') {
-      containerRef.current.style.cursor = canPanCamera(cameraRef.current) ? 'grab' : 'default';
+      const overInteractive = !drag.moved && Boolean(drag.pendingClickHits?.length);
+      containerRef.current.style.cursor = overInteractive
+        ? 'pointer'
+        : canPanCamera(cameraRef.current)
+          ? 'grab'
+          : 'default';
     }
 
     if (drag.type === 'pan' && !drag.moved && toolMode === 'select') {
+      if (drag.pendingClickHits && drag.pendingClickHits.length > 0) {
+        const hits = drag.pendingClickHits;
+        const currentIdx = selected
+          ? hits.findIndex((h) => h.kind === selected.kind && h.id === selected.id)
+          : -1;
+        const nextHit =
+          hits.length > 1 && currentIdx >= 0
+            ? hits[(currentIdx + 1) % hits.length]
+            : hits[0];
+        onSelect(nextHit);
+        dragStateRef.current.type = null;
+        dragStateRef.current.pendingClickHits = undefined;
+        return;
+      }
       const [wx, wy] = clientToWorld(e.clientX, e.clientY);
       const [lon, lat] = worldToLonLat(wx, wy);
 
@@ -1641,6 +1703,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         let needsRedraw = false;
         if (hoveredRouteIdRef.current !== null) {
           hoveredRouteIdRef.current = null;
+          needsRedraw = true;
+        }
+        if (hoveredWaterFeatureRef.current !== null) {
+          hoveredWaterFeatureRef.current = null;
           needsRedraw = true;
         }
         if (placementPreviewRef.current !== null) {

@@ -2,6 +2,7 @@ import {
   CHINA_BOUNDS,
   FACTIONS,
   getChokepointFaction,
+  getRiverHydrology,
   getSettlementDisplayName,
   getSettlementGeoRegionId,
   HISTORICAL_HYDRAULICS,
@@ -20,6 +21,7 @@ import {
   LinearFeature,
   MapRenderMode,
   RouteEdge,
+  RouteProfileProbe,
   SelectedEntity,
   Settlement,
   SettlementTier,
@@ -206,6 +208,8 @@ export interface BatchedVectorPaths {
   // Per-route Path2D for the 1..5 selected/hovered/incident routes drawn on top
   perRouteFull: Map<string, Path2D>;
   perRouteSegments: Map<string, { color: string; path: Path2D }[]>;
+  // Per-river Path2D + native style for instant hover/selection highlight
+  perRiverPath: Map<string, { path: Path2D; stroke: string; baseWidth: number }>;
 }
 
 export interface VectorSceneState {
@@ -234,7 +238,9 @@ export interface VectorSceneState {
   selected: SelectedEntity;
   connectStartId: string | null;
   hoveredRouteId: string | null;
+  hoveredWaterFeature?: { kind: 'river' | 'marsh'; id: string } | null;
   placementPreview?: { wx: number; wy: number; kind: ChokepointKind } | null;
+  routeProfileProbe?: RouteProfileProbe | null;
   showProfile: boolean;
   profileLat: number;
 }
@@ -243,6 +249,8 @@ export type VectorHitResult =
   | { kind: 'settlement'; id: string }
   | { kind: 'chokepoint'; id: string }
   | { kind: 'route'; id: string }
+  | { kind: 'river'; id: string }
+  | { kind: 'marsh'; id: string }
   | null;
 
 const SANS_STACK =
@@ -259,6 +267,7 @@ function appendPolylineToPath(path: Path2D, pts: [number, number][]) {
 
 interface CachedMarshShape {
   path: Path2D;
+  worldPts: [number, number][];
   minWx: number;
   maxWx: number;
   minWy: number;
@@ -300,14 +309,28 @@ function getMarshWorldShape(id: string, polygon: [number, number][]): CachedMars
     path.closePath();
   }
 
-  const entry: CachedMarshShape = { path, minWx, maxWx, minWy, maxWy };
+  const entry: CachedMarshShape = { path, worldPts: wPts, minWx, maxWx, minWy, maxWy };
   marshShapeCache.set(id, entry);
   return entry;
 }
 
+function pointInWorldPolygon(wx: number, wy: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect =
+      yi > wy !== yj > wy && wx < ((xj - xi) * (wy - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
 /**
  * Pre-builds world-space Path2D batches ONCE whenever routes/rivers/coastline change.
- * Rendering ALL 96 multi-colored routes + 15 rivers takes ~16 GPU-backed Path2D strokes (<0.4ms/frame)!
+ * Rendering ALL 96 multi-colored routes + 43 rivers takes ~18 GPU-backed Path2D strokes (<0.4ms/frame)!
  */
 export function buildBatchedVectorPaths(
   routeItems: VectorRouteRenderItem[],
@@ -334,22 +357,50 @@ export function buildBatchedVectorPaths(
     }
   }
 
-  // Batch rivers by (scaleLevel, paleo, tier)
+  // Batch rivers by (scaleLevel, hydrology tier / barrier status) + build per-river paths for highlight
   const riverMap = new Map<string, RiverBatch>();
+  const perRiverPath = new Map<string, { path: Path2D; stroke: string; baseWidth: number }>();
   for (const item of clippedRivers) {
     const lvl: 1 | 2 = (item.river.scaleLevel ?? 1) === 2 ? 2 : 1;
-    const stroke = item.river.paleoOnly ? '#53A8D8' : '#3C8DBC';
-    const alpha = item.isTrunk ? 0.88 : item.isSecondary ? 0.65 : 0.56;
-    const baseWidth = item.isTrunk ? 2.2 : item.isSecondary ? 1.35 : 0.95;
-    const key = `${lvl}|${stroke}|${baseWidth}`;
+    const hydro = getRiverHydrology(item.river);
+    const isBarrier = hydro.crossRule === 'ford_required' || hydro.riverTier === 'major_barrier';
+    const stroke = isBarrier
+      ? item.river.paleoOnly
+        ? '#58B8EB'
+        : '#46A4DA'
+      : hydro.riverTier === 'canal'
+        ? '#4AC0DF'
+        : hydro.riverTier === 'regional_trunk'
+          ? '#3F92C2'
+          : '#367CA6';
+    const alpha = isBarrier
+      ? 0.92
+      : hydro.riverTier === 'canal'
+        ? 0.74
+        : hydro.riverTier === 'regional_trunk'
+          ? 0.7
+          : 0.54;
+    const baseWidth = item.isTrunk
+      ? 2.55
+      : isBarrier
+        ? 2.05
+        : hydro.riverTier === 'regional_trunk'
+          ? 1.45
+          : hydro.riverTier === 'canal'
+            ? 1.3
+            : 0.95;
+    const key = `${lvl}|${stroke}|${baseWidth}|${alpha}`;
     let batch = riverMap.get(key);
     if (!batch) {
       batch = { path: new Path2D(), stroke, alpha, baseWidth, scaleLevel: lvl };
       riverMap.set(key, batch);
     }
+    const singlePath = new Path2D();
     for (const run of item.worldRuns) {
       appendPolylineToPath(batch.path, run);
+      appendPolylineToPath(singlePath, run);
     }
+    perRiverPath.set(item.river.id, { path: singlePath, stroke, baseWidth });
   }
 
   const landCasingL1 = new Path2D();
@@ -425,6 +476,7 @@ export function buildBatchedVectorPaths(
     waterBatchesL2: Array.from(waterBatchMapL2.values()),
     perRouteFull,
     perRouteSegments,
+    perRiverPath,
   };
 }
 
@@ -754,8 +806,14 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     // 3a. Authentic irregular lake & marsh shoreline polygons
     for (const m of MARSH_ZONES) {
       if (m.paleoOnly && !config.usePaleoGeography) continue;
-      if ((m.scaleLevel ?? 1) === 2 && detailFade <= 0.01) continue;
-      const mAlpha = (m.scaleLevel ?? 1) === 2 ? detailFade : 1;
+      const isSelectedMarsh = selected?.kind === 'marsh' && selected.id === m.id;
+      const isHoveredMarsh =
+        state.hoveredWaterFeature?.kind === 'marsh' && state.hoveredWaterFeature.id === m.id;
+      if ((m.scaleLevel ?? 1) === 2 && detailFade <= 0.01 && !isSelectedMarsh && !isHoveredMarsh) {
+        continue;
+      }
+      const mAlpha =
+        isSelectedMarsh || isHoveredMarsh ? 1 : (m.scaleLevel ?? 1) === 2 ? detailFade : 1;
       const shape = getMarshWorldShape(m.id, m.polygon);
       const sx0 = panX + shape.minWx * scale;
       const sx1 = panX + shape.maxWx * scale;
@@ -767,12 +825,20 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
 
       const isLake = m.kind === 'lake';
       ctx.globalAlpha = mAlpha;
-      ctx.fillStyle = isLake ? 'rgba(20, 82, 114, 0.54)' : 'rgba(27, 94, 118, 0.38)';
+      ctx.fillStyle = isLake
+        ? isSelectedMarsh || isHoveredMarsh
+          ? 'rgba(24, 96, 134, 0.64)'
+          : 'rgba(20, 82, 114, 0.54)'
+        : isSelectedMarsh || isHoveredMarsh
+          ? 'rgba(32, 108, 136, 0.50)'
+          : 'rgba(27, 94, 118, 0.38)';
       ctx.fill(shape.path);
 
-      ctx.strokeStyle = isLake ? 'rgba(92, 182, 222, 0.72)' : 'rgba(84, 168, 202, 0.58)';
+      ctx.strokeStyle = isLake
+        ? 'rgba(92, 182, 222, 0.72)'
+        : 'rgba(84, 168, 202, 0.58)';
       ctx.lineWidth = (isLake ? 0.95 : 0.85) * k * invScale;
-      if (isLake) {
+      if (isLake || isSelectedMarsh || isHoveredMarsh) {
         ctx.setLineDash([]);
       } else {
         ctx.setLineDash([3.0 * k * invScale, 2.5 * k * invScale]);
@@ -781,12 +847,12 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
     ctx.setLineDash([]);
 
-    // 3b. Rivers (batched into 3-6 Path2D strokes)
+    // 3b. Rivers (batched into Path2D strokes by hydrology tier)
     for (const rb of batchedPaths.riverBatches) {
       if (rb.scaleLevel === 2 && detailFade <= 0.01) continue;
       ctx.globalAlpha = rb.scaleLevel === 2 ? rb.alpha * detailFade : rb.alpha;
       ctx.strokeStyle = rb.stroke;
-      ctx.lineWidth = (rb.baseWidth * k) * invScale;
+      ctx.lineWidth = rb.baseWidth * k * invScale;
       ctx.stroke(rb.path);
     }
     ctx.globalAlpha = 1;
@@ -906,6 +972,82 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     ctx.globalAlpha = 1;
   }
 
+  // 5d. Hovered / Selected Natural Rivers & Lakes/Marshes Highlight
+  // Uses the exact same visual grammar as routes: yellow (#FEF08A) / pale (#E2E8F0) outer glow
+  // + dark casing (#070C12) + preserved native water-blue core!
+  if (layers.rivers) {
+    const hoveredRiverId =
+      state.hoveredWaterFeature?.kind === 'river' ? state.hoveredWaterFeature.id : null;
+    const selectedRiverId = selected?.kind === 'river' ? selected.id : null;
+
+    const drawHighlightedRiver = (riverId: string, isSel: boolean) => {
+      const rv = batchedPaths.perRiverPath.get(riverId);
+      if (!rv) return;
+      const baseW = Math.max(1.75, rv.baseWidth);
+      const coreW = (isSel ? baseW + 0.95 : baseW + 0.35) * k;
+      const casingW = coreW + 1.65 * k;
+
+      ctx.setLineDash([]);
+      // 1. Outer selection / hover outline (identical to routes)
+      ctx.globalAlpha = isSel ? 0.8 : 0.48;
+      ctx.strokeStyle = isSel ? '#FEF08A' : '#E2E8F0';
+      ctx.lineWidth = (casingW + (isSel ? 2.8 : 2.0) * k) * invScale;
+      ctx.stroke(rv.path);
+
+      // 2. Dark separator casing (identical to routes)
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = '#070C12';
+      ctx.lineWidth = casingW * invScale;
+      ctx.stroke(rv.path);
+
+      // 3. Original river blue core preserved
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = rv.stroke;
+      ctx.lineWidth = coreW * invScale;
+      ctx.stroke(rv.path);
+    };
+
+    if (hoveredRiverId && hoveredRiverId !== selectedRiverId) {
+      drawHighlightedRiver(hoveredRiverId, false);
+    }
+    if (selectedRiverId) {
+      drawHighlightedRiver(selectedRiverId, true);
+    }
+
+    // Crisp outer-glow shoreline highlight for hovered / selected lake or marsh (water fill stays blue)
+    const hoveredMarshId =
+      state.hoveredWaterFeature?.kind === 'marsh' ? state.hoveredWaterFeature.id : null;
+    const selectedMarshId = selected?.kind === 'marsh' ? selected.id : null;
+    if (hoveredMarshId || selectedMarshId) {
+      for (const m of MARSH_ZONES) {
+        if (m.paleoOnly && !config.usePaleoGeography) continue;
+        const isSel = selectedMarshId === m.id;
+        const isHov = hoveredMarshId === m.id && !isSel;
+        if (!isSel && !isHov) continue;
+        const shape = getMarshWorldShape(m.id, m.polygon);
+        const coreW = (isSel ? 1.55 : 1.25) * k;
+        const casingW = coreW + 1.45 * k;
+        ctx.setLineDash([]);
+
+        ctx.globalAlpha = isSel ? 0.8 : 0.48;
+        ctx.strokeStyle = isSel ? '#FEF08A' : '#E2E8F0';
+        ctx.lineWidth = (casingW + (isSel ? 2.6 : 1.8) * k) * invScale;
+        ctx.stroke(shape.path);
+
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = '#070C12';
+        ctx.lineWidth = casingW * invScale;
+        ctx.stroke(shape.path);
+
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = m.kind === 'lake' ? '#5CB6DE' : '#54A8CA';
+        ctx.lineWidth = coreW * invScale;
+        ctx.stroke(shape.path);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   ctx.restore(); // Back to crisp CSS-pixel DPR transform!
 
   // ============================================================================
@@ -914,10 +1056,16 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
 
   // 6. Ancient Marshes & Lakes Labels (cached Retina sprites; shoreline polygons drawn in world-space pass 3a)
   if (layers.rivers) {
+    const hoveredWater = state.hoveredWaterFeature;
     for (const m of MARSH_ZONES) {
       if (m.paleoOnly && !config.usePaleoGeography) continue;
-      if ((m.scaleLevel ?? 1) === 2 && detailFade <= 0.01) continue;
-      const mAlpha = (m.scaleLevel ?? 1) === 2 ? detailFade : 1;
+      const isSelectedMarsh = selected?.kind === 'marsh' && selected.id === m.id;
+      const isHoveredMarsh = hoveredWater?.kind === 'marsh' && hoveredWater.id === m.id;
+      if ((m.scaleLevel ?? 1) === 2 && detailFade <= 0.01 && !isSelectedMarsh && !isHoveredMarsh) {
+        continue;
+      }
+      const mAlpha =
+        isSelectedMarsh || isHoveredMarsh ? 1 : (m.scaleLevel ?? 1) === 2 ? detailFade : 1;
       const [wx, wy] = lonLatToWorld(m.lon, m.lat);
       const sx = panX + wx * scale;
       const sy = panY + wy * scale;
@@ -925,17 +1073,42 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
         continue;
       }
 
-      const labelColor = m.kind === 'lake' ? '#BAE6FD' : '#93C5FD';
-      drawCachedLabel(ctx, m.name, sx, sy + 2, 9.4 * k, labelColor, '#090F16', 0.24, 500, 0.86 * mAlpha);
+      const labelSize = (isSelectedMarsh ? 10.8 : isHoveredMarsh ? 10.2 : 9.4) * k;
+      const labelColor = isSelectedMarsh
+        ? '#FEF08A'
+        : isHoveredMarsh
+          ? '#E0F2FE'
+          : m.kind === 'lake'
+            ? '#BAE6FD'
+            : '#93C5FD';
+      const labelWeight = isSelectedMarsh ? 700 : isHoveredMarsh ? 600 : 500;
+      const labelAlpha = isSelectedMarsh || isHoveredMarsh ? 1 : 0.86 * mAlpha;
+      drawCachedLabel(ctx, m.name, sx, sy + 2, labelSize, labelColor, '#090F16', 0.26, labelWeight, labelAlpha);
     }
 
     // River labels (cached sprites)
     for (const item of clippedRivers) {
-      if ((item.river.scaleLevel ?? 1) === 2 && detailFade <= 0.01) continue;
-      const rAlpha = (item.river.scaleLevel ?? 1) === 2 ? detailFade : 1;
-      const fontSize = (item.isTrunk ? 9.8 : item.isSecondary ? 8.5 : 7.8) * k;
-      const fill = item.isTrunk ? '#93D5FA' : '#7DC4EC';
-      const alpha = (item.isTrunk ? 0.92 : item.isSecondary ? 0.82 : 0.76) * rAlpha;
+      const isSelectedRiver = selected?.kind === 'river' && selected.id === item.river.id;
+      const isHoveredRiver = hoveredWater?.kind === 'river' && hoveredWater.id === item.river.id;
+      if ((item.river.scaleLevel ?? 1) === 2 && detailFade <= 0.01 && !isSelectedRiver && !isHoveredRiver) {
+        continue;
+      }
+      const rAlpha =
+        isSelectedRiver || isHoveredRiver ? 1 : (item.river.scaleLevel ?? 1) === 2 ? detailFade : 1;
+      const baseFontSize = item.isTrunk ? 9.8 : item.isSecondary ? 8.5 : 7.8;
+      const fontSize = (isSelectedRiver ? Math.max(10.6, baseFontSize + 1.2) : isHoveredRiver ? Math.max(10.0, baseFontSize + 0.8) : baseFontSize) * k;
+      const fill = isSelectedRiver
+        ? '#FEF08A'
+        : isHoveredRiver
+          ? '#E0F2FE'
+          : item.isTrunk
+            ? '#93D5FA'
+            : '#7DC4EC';
+      const weight = isSelectedRiver ? 700 : isHoveredRiver || item.isTrunk ? 600 : 500;
+      const alpha =
+        isSelectedRiver || isHoveredRiver
+          ? 1
+          : (item.isTrunk ? 0.92 : item.isSecondary ? 0.82 : 0.76) * rAlpha;
       for (const anc of item.anchors) {
         const sx = panX + anc.wx * scale;
         const sy = panY + anc.wy * scale;
@@ -949,7 +1122,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
           fill,
           '#0B1117',
           0.28,
-          item.isTrunk ? 600 : 500,
+          weight,
           alpha,
           anc.angleRad,
           true
@@ -1501,18 +1674,150 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
   }
 
+  // 14. Interactive Along-Route / Along-River Profile Probe (hovered point / contiguous span highlight)
+  const routeProbe = state.routeProfileProbe;
+  const probeMatchesSelection =
+    routeProbe &&
+    ((routeProbe.targetKind ?? 'route') === 'river'
+      ? selected?.kind === 'river' && selected.id === routeProbe.routeId
+      : selected?.kind === 'route' && selected.id === routeProbe.routeId);
+  if (probeMatchesSelection && routeProbe) {
+    const probeColor =
+      routeProbe.colorHex ||
+      (routeProbe.level === 'water_smooth'
+        ? '#38BDF8'
+        : routeProbe.level === 'water_moderate'
+          ? '#F59E0B'
+          : routeProbe.level === 'water_hard'
+            ? '#F97316'
+            : routeProbe.level === 'hard'
+              ? '#EF4444'
+              : routeProbe.level === 'moderate'
+                ? '#F59E0B'
+                : '#22C55E');
+
+    // Highlight exact sub-segment polyline (or full river profile gradient) when hovering
+    if (routeProbe.spanCoords && routeProbe.spanCoords.length >= 2) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const screenPts: [number, number][] = routeProbe.spanCoords.map(([lon, lat]) => {
+        const [wx, wy] = lonLatToWorld(lon, lat);
+        return [panX + wx * scale, panY + wy * scale];
+      });
+
+      // Outer bright halo + crisp dark casing so the slope gradient pops cleanly over the water-blue river
+      ctx.beginPath();
+      for (let i = 0; i < screenPts.length; i++) {
+        if (i === 0) ctx.moveTo(screenPts[i][0], screenPts[i][1]);
+        else ctx.lineTo(screenPts[i][0], screenPts[i][1]);
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = Math.max(6.8, 7.8 * k);
+      ctx.stroke();
+
+      const hasPerSegColors =
+        routeProbe.spanColors && routeProbe.spanColors.length === screenPts.length - 1;
+      if (hasPerSegColors && routeProbe.spanColors) {
+        ctx.strokeStyle = '#070C12';
+        ctx.lineWidth = Math.max(5.2, 6.0 * k);
+        ctx.stroke();
+
+        ctx.lineWidth = Math.max(3.6, 4.3 * k);
+        for (let i = 0; i < screenPts.length - 1; i++) {
+          ctx.beginPath();
+          ctx.moveTo(screenPts[i][0], screenPts[i][1]);
+          ctx.lineTo(screenPts[i + 1][0], screenPts[i + 1][1]);
+          ctx.strokeStyle = routeProbe.spanColors[i];
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = probeColor;
+        ctx.lineWidth = Math.max(4.0, 4.6 * k);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    const [pwx, pwy] = lonLatToWorld(routeProbe.lon, routeProbe.lat);
+    const psx = panX + pwx * scale;
+    const psy = panY + pwy * scale;
+    if (psx >= -80 && psx <= viewportW + 80 && psy >= -60 && psy <= viewportH + 60) {
+      ctx.save();
+      // Outer soft halo
+      ctx.beginPath();
+      ctx.arc(psx, psy, 11 * k, 0, Math.PI * 2);
+      ctx.fillStyle = `${probeColor}33`;
+      ctx.fill();
+
+      // Crisp dark casing + color core
+      ctx.beginPath();
+      ctx.arc(psx, psy, 5.2 * k, 0, Math.PI * 2);
+      ctx.fillStyle = '#090F16';
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, 2.2 * k);
+      ctx.strokeStyle = '#F8FAFC';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(psx, psy, 3.1 * k, 0, Math.PI * 2);
+      ctx.fillStyle = probeColor;
+      ctx.fill();
+
+      // Compact tactical callout pill above probe
+      const isWaterLevel =
+        routeProbe.level === 'water_smooth' ||
+        routeProbe.level === 'water_moderate' ||
+        routeProbe.level === 'water_hard';
+      const text =
+        routeProbe.targetKind === 'river'
+          ? `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${routeProbe.label}${
+              routeProbe.subtitle ? ` · ${routeProbe.subtitle}` : ''
+            }`
+          : `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${
+              isWaterLevel ? `${routeProbe.cost.toFixed(2)}×` : `${routeProbe.cost.toFixed(1)}×`
+            } ${routeProbe.label}`;
+      const fontSize = Math.max(10, 10.2 * k);
+      ctx.font = `600 ${fontSize.toFixed(1)}px ${SANS_STACK}`;
+      const textW = ctx.measureText(text).width;
+      const padX = 7 * k;
+      const pillW = textW + padX * 2;
+      const pillH = fontSize + 8 * k;
+      const pillX = Math.max(8, Math.min(viewportW - pillW - 8, psx - pillW / 2));
+      const pillY = Math.max(8, psy - 15 * k - pillH);
+
+      ctx.fillStyle = 'rgba(11, 17, 23, 0.94)';
+      ctx.strokeStyle = probeColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#F1F5F9';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
   ctx.restore();
 }
 
 /**
  * Pure-math spatial hit-test in viewport CSS pixels (<0.15ms).
- * Priority: Settlements -> Chokepoints -> Visible Routes.
+/**
+ * Ordered hit-test stack for interactive vector entities at a screen point.
+ * Point nodes (Settlements / Chokepoints) return exclusively; linear/areal features
+ * (Routes, Natural Rivers, Lakes/Marshes) return all overlapping candidates in priority order
+ * so repeated clicks can cycle cleanly between an overlapping waterway and the underlying river.
  */
-export function hitTestVectorScene(
+export function hitTestVectorSceneCandidates(
   screenX: number,
   screenY: number,
   state: VectorSceneState
-): VectorHitResult {
+): NonNullable<VectorHitResult>[] {
   const {
     panX,
     panY,
@@ -1544,7 +1849,7 @@ export function hitTestVectorScene(
         bestId = st.id;
       }
     }
-    if (bestId) return { kind: 'settlement', id: bestId };
+    if (bestId) return [{ kind: 'settlement', id: bestId }];
   }
 
   if (layers.passes || layers.fords) {
@@ -1565,8 +1870,10 @@ export function hitTestVectorScene(
         bestId = cp.id;
       }
     }
-    if (bestId) return { kind: 'chokepoint', id: bestId };
+    if (bestId) return [{ kind: 'chokepoint', id: bestId }];
   }
+
+  const hits: NonNullable<VectorHitResult>[] = [];
 
   if (layers.landRoutes || layers.waterRoutes) {
     const pad = 9;
@@ -1613,10 +1920,66 @@ export function hitTestVectorScene(
         }
       }
     }
-    if (bestId) return { kind: 'route', id: bestId };
+    if (bestId) hits.push({ kind: 'route', id: bestId });
   }
 
-  return null;
+  // Natural Rivers & Lakes/Marshes (same 8.5px hit radius as routes)
+  if (layers.rivers) {
+    let bestRiverId: string | null = null;
+    let bestRiverD2 = 8.5 * 8.5;
+    for (const item of state.clippedRivers) {
+      const isSelectedRiver = selected?.kind === 'river' && selected.id === item.river.id;
+      const isHoveredRiver =
+        state.hoveredWaterFeature?.kind === 'river' && state.hoveredWaterFeature.id === item.river.id;
+      if ((item.river.scaleLevel ?? 1) === 2 && !detailVisible && !isSelectedRiver && !isHoveredRiver) {
+        continue;
+      }
+      for (const run of item.worldRuns) {
+        for (let i = 0; i < run.length - 1; i++) {
+          const ax = panX + run[i][0] * scale;
+          const ay = panY + run[i][1] * scale;
+          const bx = panX + run[i + 1][0] * scale;
+          const by = panY + run[i + 1][1] * scale;
+          const d2 = pointToSegmentDistSq(screenX, screenY, ax, ay, bx, by);
+          if (d2 < bestRiverD2) {
+            bestRiverD2 = d2;
+            bestRiverId = item.river.id;
+          }
+        }
+      }
+    }
+    if (bestRiverId) hits.push({ kind: 'river', id: bestRiverId });
+
+    // Lakes & Marshes polygon hit-test in world coordinates
+    const wx = (screenX - panX) / scale;
+    const wy = (screenY - panY) / scale;
+    for (const m of MARSH_ZONES) {
+      if (m.paleoOnly && !state.config.usePaleoGeography) continue;
+      const isSelectedMarsh = selected?.kind === 'marsh' && selected.id === m.id;
+      const isHoveredMarsh =
+        state.hoveredWaterFeature?.kind === 'marsh' && state.hoveredWaterFeature.id === m.id;
+      if ((m.scaleLevel ?? 1) === 2 && !detailVisible && !isSelectedMarsh && !isHoveredMarsh) continue;
+      const shape = getMarshWorldShape(m.id, m.polygon);
+      if (wx < shape.minWx || wx > shape.maxWx || wy < shape.minWy || wy > shape.maxWy) continue;
+      if (pointInWorldPolygon(wx, wy, shape.worldPts)) {
+        hits.push({ kind: 'marsh', id: m.id });
+        break;
+      }
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * Top-priority hit-test for interactive vector entities.
+ */
+export function hitTestVectorScene(
+  screenX: number,
+  screenY: number,
+  state: VectorSceneState
+): VectorHitResult {
+  return hitTestVectorSceneCandidates(screenX, screenY, state)[0] ?? null;
 }
 
 /**

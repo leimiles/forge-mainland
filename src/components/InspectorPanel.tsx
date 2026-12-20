@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, Compass, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Compass, Lock, Trash2, Upload, X } from 'lucide-react';
 import {
   FACTION_LIFESPAN_NOTES,
   GEO_REGION_DETAILS,
@@ -11,10 +11,18 @@ import {
   FACTIONS,
   GEO_REGIONS,
   getChokepointFaction,
+  getMarshHydrology,
+  getRiverHydrology,
   getRouteDisplayName,
   getSettlementDisplayName,
   getSettlementGeoRegionId,
   HISTORICAL_BOOKMARKS,
+  isPresetHistoricalChokepoint,
+  isPresetHistoricalSettlement,
+  MARSH_ZONES,
+  RIVER_BASIN_LABELS,
+  RIVER_TIER_LABELS,
+  RIVERS,
 } from '../data/warringStatesData';
 import { sampleElevationAt } from '../engine/demGenerator';
 import {
@@ -22,9 +30,16 @@ import {
   getTierCameraFocusZoom,
 } from '../engine/vectorOverlayRenderer';
 import {
+  computeMarshHydrologyMetrics,
+  computeRiverHydrologyMetrics,
   computeRouteMetrics,
+  computeRouteProfile,
   getFordsLockingWaterway,
   getLockedWaterwaysForFord,
+  getRouteLevelLabel,
+  gradientToSlopeHex,
+  RiverSlopeBand,
+  RouteProfileLevel,
 } from '../engine/voronoiEngine';
 import {
   BorderType,
@@ -38,6 +53,7 @@ import {
   GeoRegionId,
   RouteEdge,
   RouteNameSource,
+  RouteProfileProbe,
   RouteType,
   SelectedEntity,
   Settlement,
@@ -66,6 +82,7 @@ interface InspectorPanelProps {
   onAddCompanionRoute: (fromId: string, toId: string, routeType: RouteType) => void;
   onJumpCamera: (lon: number, lat: number, zoom: number) => void;
   onExportGeoRegionGeoJSON: (regionId: GeoRegionId) => void;
+  onHoverRouteProbe?: (probe: RouteProfileProbe | null) => void;
 }
 
 const BORDER_LABELS: Record<BorderType, string> = {
@@ -132,14 +149,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onAddCompanionRoute,
   onJumpCamera,
   onExportGeoRegionGeoJSON,
+  onHoverRouteProbe,
 }) => {
-  const settlementsById = Object.fromEntries(settlements.map((s) => [s.id, s]));
+  const settlementsById = useMemo(
+    () => Object.fromEntries(settlements.map((s) => [s.id, s])),
+    [settlements]
+  );
 
   // Faction inspector collapsible sections (all collapsed by default)
   const [factionEventsOpen, setFactionEventsOpen] = useState(false);
   const [factionCitiesOpen, setFactionCitiesOpen] = useState(false);
   const [factionChokepointsOpen, setFactionChokepointsOpen] = useState(false);
   const [factionNeighborsOpen, setFactionNeighborsOpen] = useState(false);
+  const [hoveredSampleIdx, setHoveredSampleIdx] = useState<number | null>(null);
+  const [hoveredSpanIdx, setHoveredSpanIdx] = useState<number | null>(null);
 
   const selectedKey = selected ? `${selected.kind}:${selected.id}` : 'none';
   useEffect(() => {
@@ -147,7 +170,71 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     setFactionCitiesOpen(false);
     setFactionChokepointsOpen(false);
     setFactionNeighborsOpen(false);
+    setHoveredSampleIdx(null);
+    setHoveredSpanIdx(null);
   }, [selectedKey, era]);
+
+  const selectedRoute = useMemo(
+    () => (selected?.kind === 'route' ? routes.find((r) => r.id === selected.id) ?? null : null),
+    [selected, routes]
+  );
+
+  const selectedRouteMetrics = useMemo(() => {
+    if (!selectedRoute) return null;
+    return computeRouteMetrics(
+      selectedRoute,
+      settlementsById,
+      dem,
+      config,
+      routePaths?.[selectedRoute.id]
+    );
+  }, [selectedRoute, settlementsById, dem, config, routePaths]);
+
+  const selectedRouteProfile = useMemo(() => {
+    if (!selectedRoute) return null;
+    const attachedCps =
+      selectedRoute.routeType === 'river_way'
+        ? getFordsLockingWaterway(selectedRoute.id, chokepoints, routePaths)
+        : selectedRoute.chokepointIds
+            .map((cid) => chokepoints.find((c) => c.id === cid))
+            .filter((c): c is Chokepoint => Boolean(c));
+    return computeRouteProfile(
+      selectedRoute,
+      settlementsById,
+      attachedCps,
+      dem,
+      config,
+      routePaths?.[selectedRoute.id]
+    );
+  }, [selectedRoute, settlementsById, chokepoints, dem, config, routePaths]);
+
+  const selectedRiver = useMemo(
+    () => (selected?.kind === 'river' ? RIVERS.find((r) => r.id === selected.id) ?? null : null),
+    [selected]
+  );
+
+  const selectedRiverMetrics = useMemo(() => {
+    if (!selectedRiver) return null;
+    return computeRiverHydrologyMetrics(
+      selectedRiver,
+      dem,
+      voronoi,
+      settlements,
+      chokepoints,
+      routes,
+      routePaths ?? {}
+    );
+  }, [selectedRiver, dem, voronoi, settlements, chokepoints, routes, routePaths]);
+
+  const selectedMarsh = useMemo(
+    () => (selected?.kind === 'marsh' ? MARSH_ZONES.find((m) => m.id === selected.id) ?? null : null),
+    [selected]
+  );
+
+  const selectedMarshMetrics = useMemo(() => {
+    if (!selectedMarsh) return null;
+    return computeMarshHydrologyMetrics(selectedMarsh, dem, voronoi, settlements, chokepoints);
+  }, [selectedMarsh, dem, voronoi, settlements, chokepoints]);
 
   // Empty selection: Dataset overview & Historical Geography Bookmarks
   if (!selected) {
@@ -165,7 +252,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div>
           <h2 className="text-sm font-semibold text-[#E6EDF3]">属性与拓扑校准</h2>
           <p className="mt-1.5 text-xs text-[#8B9BB0] leading-relaxed">
-            在左侧地图点击城池、关隘、道路可编辑属性；点击势力疆域或地理区块可查看该时期的史实与地理概况。
+            在左侧地图点击城池、关隘、道路、水系或湖泽可检视属性；点击势力疆域或地理区块可查看该时期的史实与地理概况。
           </p>
         </div>
 
@@ -664,6 +751,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     let hillW = 0;
     let mountainW = 0;
     let riverW = 0;
+    let farmW = 0;
+    let cavW = 0;
+    let defW = 0;
+    let totalRiverKm = 0;
+    let totalCoastKm = 0;
     let minElev = Infinity;
     let maxElev = -Infinity;
 
@@ -686,6 +778,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       hillW += st.terrainComposition.hill * st.pixelCount;
       mountainW += st.terrainComposition.mountain * st.pixelCount;
       riverW += st.terrainComposition.water * st.pixelCount;
+      if (st.derivedMetrics) {
+        farmW += st.derivedMetrics.farmingSuitability * st.pixelCount;
+        cavW += st.derivedMetrics.cavalrySuitability * st.pixelCount;
+        defW += st.derivedMetrics.defenseRuggedness * st.pixelCount;
+        totalRiverKm += st.derivedMetrics.navigableRiverKm;
+        totalCoastKm += st.derivedMetrics.coastlineKm;
+      }
 
       for (const adj of st.adjacencies) {
         const nb = settlementsById[adj.neighborId];
@@ -706,6 +805,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             river: Math.round((riverW / totalPixels) * 100),
           }
         : { plain: 0, hill: 0, mountain: 0, river: 0 };
+    const regionDerived = {
+      farming: totalPixels > 0 ? Math.round(farmW / totalPixels) : 0,
+      cavalry: totalPixels > 0 ? Math.round(cavW / totalPixels) : 0,
+      defense: totalPixels > 0 ? Math.round(defW / totalPixels) : 0,
+      riverKm: Math.round(totalRiverKm),
+      coastKm: Math.round(totalCoastKm),
+    };
 
     const sortedFactions = Array.from(factionCounts.entries()).sort((a, b) => b[1] - a[1]);
     const sortedNeighborRegions = Array.from(neighborRegions.entries()).sort((a, b) => b[1] - a[1]);
@@ -806,6 +912,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div style={{ width: `${terrainShare.hill}%` }} className="bg-[#A3854F]" />
                 <div style={{ width: `${terrainShare.mountain}%` }} className="bg-[#8A5A44]" />
                 <div style={{ width: `${terrainShare.river}%` }} className="bg-[#3B82A6]" />
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-2 text-[11px] font-mono tabular-nums">
+                <div>
+                  <div className="text-[10px] font-sans text-[#64748B]">农耕适宜</div>
+                  <div className="text-[#CBD5E1] mt-0.5">{regionDerived.farming}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-sans text-[#64748B]">骑兵适宜</div>
+                  <div className="text-[#CBD5E1] mt-0.5">{regionDerived.cavalry}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-sans text-[#64748B]">防御崎岖</div>
+                  <div className="text-[#CBD5E1] mt-0.5">{regionDerived.defense}</div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] font-mono tabular-nums text-[#8B9BB0]">
+                <span>境内水系 {regionDerived.riverKm.toLocaleString()} km</span>
+                <span>
+                  海岸线 {regionDerived.coastKm > 0 ? `${regionDerived.coastKm.toLocaleString()} km` : '内陆'}
+                </span>
               </div>
             </div>
           )}
@@ -1036,38 +1162,80 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
-            <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">经度 °E</span>
-              <input
-                type="number"
-                step="0.05"
-                value={st.lon}
-                onChange={(e) =>
-                  onUpdateSettlement(st.id, { lon: Number(e.target.value) || st.lon })
-                }
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">纬度 °N</span>
-              <input
-                type="number"
-                step="0.05"
-                value={st.lat}
-                onChange={(e) =>
-                  onUpdateSettlement(st.id, { lat: Number(e.target.value) || st.lat })
-                }
-                className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
-              />
-            </label>
-            <div className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">DEM 海拔</span>
-              <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
-                {elev}m
+          {(() => {
+            const isHistoricalLocked = isPresetHistoricalSettlement(st.id);
+            return (
+              <div className="flex flex-col gap-1.5">
+                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                  {isHistoricalLocked ? (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[#8B9BB0] font-sans flex items-center gap-1">
+                          经度 °E
+                          <Lock className="w-2.5 h-2.5 text-[#64748B]" />
+                        </span>
+                        <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#94A3B8] select-all">
+                          {st.lon.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[#8B9BB0] font-sans flex items-center gap-1">
+                          纬度 °N
+                          <Lock className="w-2.5 h-2.5 text-[#64748B]" />
+                        </span>
+                        <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#94A3B8] select-all">
+                          {st.lat.toFixed(2)}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[#8B9BB0] font-sans">经度 °E</span>
+                        <input
+                          type="number"
+                          step="0.05"
+                          value={st.lon}
+                          onChange={(e) =>
+                            onUpdateSettlement(st.id, { lon: Number(e.target.value) || st.lon })
+                          }
+                          className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[#8B9BB0] font-sans">纬度 °N</span>
+                        <input
+                          type="number"
+                          step="0.05"
+                          value={st.lat}
+                          onChange={(e) =>
+                            onUpdateSettlement(st.id, { lat: Number(e.target.value) || st.lat })
+                          }
+                          className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3] focus:outline-none focus:border-[#D99B26]"
+                        />
+                      </label>
+                    </>
+                  )}
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[#8B9BB0] font-sans">DEM 海拔</span>
+                    <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
+                      {elev}m
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#64748B] flex items-center gap-1">
+                  {isHistoricalLocked ? (
+                    <>
+                      <Lock className="w-3 h-3 shrink-0 text-[#64748B]" />
+                      <span>史实坐标已锁定（源于历史考据，不可拖拽或修改；仅新增自定义城池可调位）</span>
+                    </>
+                  ) : (
+                    <span>自定义城池：支持画布直接拖拽或手动调整经纬度</span>
+                  )}
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
           <label className="flex flex-col gap-1.5 pt-1">
             <div className="flex justify-between">
@@ -1134,6 +1302,71 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               均海拔 {stats.avgElevationM}m · 最高海拔 {stats.maxElevationM}m · 顶点{' '}
               {stats.polygonCoords.length}
             </div>
+
+            {stats.derivedMetrics && (
+              <div className="mt-3.5 pt-3 border-t border-[#1B2432] flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[#94A3B8]">战略地形派生指标</span>
+                  <span className="text-[10px] font-mono text-[#64748B] tabular-nums">
+                    TRI {stats.derivedMetrics.avgTriM}m
+                  </span>
+                </div>
+
+                {[
+                  {
+                    label: '农耕适宜度',
+                    val: stats.derivedMetrics.farmingSuitability,
+                    color: '#4D8B68',
+                  },
+                  {
+                    label: '骑兵适宜度',
+                    val: stats.derivedMetrics.cavalrySuitability,
+                    color: '#D99B26',
+                  },
+                  {
+                    label: '防御崎岖度',
+                    val: stats.derivedMetrics.defenseRuggedness,
+                    color: '#B87352',
+                  },
+                ].map((row) => (
+                  <div key={row.label} className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#8B9BB0]">{row.label}</span>
+                      <span className="font-mono tabular-nums text-[#CBD5E1]">{row.val} / 100</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-sm bg-[#0B1117] overflow-hidden">
+                      <div
+                        className="h-full rounded-sm"
+                        style={{ width: `${row.val}%`, backgroundColor: row.color }}
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#16202D]">
+                  <div>
+                    <div className="text-[10px] text-[#64748B]">境内水系里程</div>
+                    <div className="text-xs font-mono tabular-nums text-[#CBD5E1] mt-0.5">
+                      {stats.derivedMetrics.navigableRiverKm.toLocaleString()} km
+                    </div>
+                    <div className="text-[10px] font-mono tabular-nums text-[#64748B]">
+                      密度 {stats.derivedMetrics.riverDensityPer1000Km2} km/千km²
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#64748B]">有效海岸线</div>
+                    <div className="text-xs font-mono tabular-nums text-[#CBD5E1] mt-0.5">
+                      {stats.derivedMetrics.isCoastal
+                        ? `${stats.derivedMetrics.coastlineKm.toLocaleString()} km`
+                        : '内陆无海岸'}
+                    </div>
+                    <div className="text-[10px] text-[#64748B]">
+                      {stats.derivedMetrics.isCoastal ? '临海港域' : '内陆腹地'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1342,52 +1575,82 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
           </label>
 
-          <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
-            <div className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">经度 °E</span>
-              {isFord ? (
-                <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
-                  {cp.lon.toFixed(3)}
+          {(() => {
+            const isHistoricalLocked = isPresetHistoricalChokepoint(cp.id);
+            const coordsReadOnly = isFord || isHistoricalLocked;
+            return (
+              <div className="flex flex-col gap-1.5">
+                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[#8B9BB0] font-sans flex items-center gap-1">
+                      经度 °E
+                      {isHistoricalLocked && <Lock className="w-2.5 h-2.5 text-[#64748B]" />}
+                    </span>
+                    {coordsReadOnly ? (
+                      <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#94A3B8] select-all">
+                        {cp.lon.toFixed(3)}
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={cp.lon}
+                        onChange={(e) => onUpdateChokepoint(cp.id, { lon: Number(e.target.value) || cp.lon })}
+                        className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+                      />
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[#8B9BB0] font-sans flex items-center gap-1">
+                      纬度 °N
+                      {isHistoricalLocked && <Lock className="w-2.5 h-2.5 text-[#64748B]" />}
+                    </span>
+                    {coordsReadOnly ? (
+                      <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#94A3B8] select-all">
+                        {cp.lat.toFixed(3)}
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={cp.lat}
+                        onChange={(e) => onUpdateChokepoint(cp.id, { lat: Number(e.target.value) || cp.lat })}
+                        className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
+                      />
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[#8B9BB0] font-sans">DEM 海拔</span>
+                    <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
+                      {elev}m
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                <input
-                  type="number"
-                  step="0.05"
-                  value={cp.lon}
-                  onChange={(e) => onUpdateChokepoint(cp.id, { lon: Number(e.target.value) || cp.lon })}
-                  className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-                />
-              )}
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">纬度 °N</span>
-              {isFord ? (
-                <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
-                  {cp.lat.toFixed(3)}
-                </div>
-              ) : (
-                <input
-                  type="number"
-                  step="0.05"
-                  value={cp.lat}
-                  onChange={(e) => onUpdateChokepoint(cp.id, { lat: Number(e.target.value) || cp.lat })}
-                  className="px-2 py-1.5 bg-[#0B1117] border border-[#243040] rounded text-[#E6EDF3]"
-                />
-              )}
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-[#8B9BB0] font-sans">DEM 海拔</span>
-              <div className="px-2 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[#CBD5E1]">
-                {elev}m
+                {isHistoricalLocked ? (
+                  <div className="text-[11px] text-[#64748B] flex items-center gap-1">
+                    <Lock className="w-3 h-3 shrink-0 text-[#64748B]" />
+                    <span>
+                      {isFord
+                        ? '史实津渡坐标已锁定（源于历史考据，不可拖拽或修改；仅新增自定义津渡可沿水道微调）'
+                        : '史实关隘坐标已锁定（源于历史考据，不可拖拽或修改；仅新增自定义关隘可调位）'}
+                    </span>
+                  </div>
+                ) : !isFord ? (
+                  <div className="text-[11px] text-[#64748B]">
+                    自定义关隘：支持画布直接拖拽或手动调整经纬度
+                  </div>
+                ) : null}
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
           {isFord ? (
             <div className="flex flex-col gap-1.5">
-              <div className="text-[11px] text-[#7D8FA6]">
-                津渡由水系决定，不可拖离水道，可在地图上沿水路航道滑动微调。
-              </div>
+              {!isPresetHistoricalChokepoint(cp.id) && (
+                <div className="text-[11px] text-[#7D8FA6]">
+                  自定义津渡由水系决定，不可拖离水道，可在地图上沿水路航道滑动微调。
+                </div>
+              )}
               <span className="text-[#8B9BB0] mt-1">
                 自动锁控的水路航道（{lockedWaterways.length}）
               </span>
@@ -1456,12 +1719,641 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     );
   }
 
+  // Natural River Hydrology Inspector (Pure objective geographic primitives)
+  if (selected.kind === 'river' && selectedRiver && selectedRiverMetrics) {
+    const river = selectedRiver;
+    const rm = selectedRiverMetrics;
+    const hydro = getRiverHydrology(river);
+    const midPt = river.points[Math.floor(river.points.length / 2)] ?? river.points[0];
+    const tierAccent =
+      hydro.riverTier === 'major_barrier'
+        ? '#38BDF8'
+        : hydro.riverTier === 'canal'
+          ? '#2DD4BF'
+          : hydro.riverTier === 'regional_trunk'
+            ? '#60A5FA'
+            : '#94A3B8';
+
+    const isCanal = hydro.riverTier === 'canal';
+    const slopeToProbeLevel = (b: RiverSlopeBand): RouteProfileProbe['level'] =>
+      b === 'low' ? 'water_smooth' : b === 'medium' ? 'water_moderate' : 'water_hard';
+
+    const fullRiverCoords: [number, number][] = rm.samples.map((s) => [s.lon, s.lat]);
+    const fullRiverSegColors: string[] = rm.samples.slice(0, -1).map((s, idx) => {
+      const next = rm.samples[idx + 1];
+      return gradientToSlopeHex(isCanal ? 0 : (s.gradientMPerKm + next.gradientMPerKm) * 0.5);
+    });
+
+    const svgW = 268;
+    const svgH = 82;
+    const padL = 4;
+    const padR = 4;
+    const padT = 12;
+    const padB = 12;
+    const plotW = svgW - padL - padR;
+    const plotH = svgH - padT - padB;
+    const maxScaleElev = Math.max(160, rm.highElevM * 1.15);
+    const totalKm = Math.max(1, rm.lengthKm);
+    const xOf = (km: number) => padL + (km / totalKm) * plotW;
+    const yOf = (elev: number) => padT + plotH - (Math.max(0, elev) / maxScaleElev) * plotH;
+
+    const areaPath =
+      rm.samples.length >= 2
+        ? [
+            `M ${xOf(rm.samples[0].distKm).toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+            ...rm.samples.map((s) => `L ${xOf(s.distKm).toFixed(1)} ${yOf(s.elevM).toFixed(1)}`),
+            `L ${xOf(rm.samples[rm.samples.length - 1].distKm).toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+            'Z',
+          ].join(' ')
+        : '';
+
+    const activeSample =
+      hoveredSampleIdx !== null && rm.samples[hoveredSampleIdx]
+        ? rm.samples[hoveredSampleIdx]
+        : null;
+    const activeReach =
+      hoveredSpanIdx !== null && rm.reaches[hoveredSpanIdx] ? rm.reaches[hoveredSpanIdx] : null;
+
+    const handleRiverSvgMove = (e: React.MouseEvent<SVGSVGElement>) => {
+      if (rm.samples.length === 0) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const idx = Math.round(relX * (rm.samples.length - 1));
+      if (idx === hoveredSampleIdx && hoveredSpanIdx === null) return;
+      const s = rm.samples[idx];
+      setHoveredSampleIdx(idx);
+      setHoveredSpanIdx(null);
+      if (s && onHoverRouteProbe) {
+        onHoverRouteProbe({
+          targetKind: 'river',
+          routeId: river.id,
+          lon: s.lon,
+          lat: s.lat,
+          distKm: s.distKm,
+          elevM: s.elevM,
+          cost: 0,
+          level: slopeToProbeLevel(s.slopeBand),
+          label: `坡降 ${s.gradientMPerKm}m/km`,
+          colorHex: gradientToSlopeHex(isCanal ? 0 : s.gradientMPerKm),
+          spanCoords: fullRiverCoords,
+          spanColors: fullRiverSegColors,
+        });
+      }
+    };
+
+    const handleClearRiverProbe = () => {
+      setHoveredSampleIdx(null);
+      setHoveredSpanIdx(null);
+      onHoverRouteProbe?.(null);
+    };
+
+    return (
+      <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[11px] flex items-center gap-1.5" style={{ color: tierAccent }}>
+              <span>{RIVER_TIER_LABELS[hydro.riverTier]}</span>
+              <span className="text-[#475569]">·</span>
+              <span className="text-[#8B9BB0]">{RIVER_BASIN_LABELS[hydro.basin]}</span>
+            </div>
+            <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{river.name}</h2>
+            <div className="text-[11px] text-[#7D8FA6] mt-0.5">
+              {river.paleoOnly
+                ? '先秦古河道（古地理模式）'
+                : river.modernOnly
+                  ? '现代对照河道'
+                  : '古今稳定水系'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+            {midPt && (
+              <button
+                type="button"
+                onClick={() => onJumpCamera(midPt[0], midPt[1], 2.15)}
+                className="p-1.5 text-[#8B9BB0] hover:text-[#E5A93B] cursor-pointer"
+                title="定位至此河段"
+              >
+                <Compass className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="p-1.5 text-[#8B9BB0] hover:text-[#E6EDF3] cursor-pointer"
+              title="关闭"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Pure Objective Geographic KPIs */}
+        <div className="grid grid-cols-2 gap-3 text-xs border-y border-[#202B3A] py-3 font-mono tabular-nums">
+          <div>
+            <div className="text-[#64748B] font-sans">实测里程</div>
+            <div className="text-sm text-[#E6EDF3] mt-0.5">{rm.lengthKm} km</div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">河道等级</div>
+            <div className="text-[13px] text-[#7DD3FC] font-sans mt-0.5">
+              {RIVER_TIER_LABELS[hydro.riverTier]}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">源尾海拔落差</div>
+            <div className="text-sm text-[#CBD5E1] mt-0.5">
+              {rm.highElevM}→{rm.lowElevM}m
+            </div>
+            <div className="text-[10px] text-[#64748B] mt-0.5">总降 {rm.elevationDropM}m</div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">沿程坡降</div>
+            <div className="text-sm text-[#E5A93B] mt-0.5">{rm.avgGradientMPerKm} m/km</div>
+            <div className="text-[10px] text-[#7D8FA6] mt-0.5">
+              峰值 {rm.maxGradientMPerKm} m/km
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Longitudinal Elevation & Slope Gradient Profile (Upstream -> Downstream) */}
+        <div className="text-xs flex flex-col gap-2">
+          <div className="flex items-center justify-between text-[#94A3B8] gap-1">
+            <span className="font-medium shrink-0">沿程海拔与坡降剖面</span>
+            <span className="font-mono text-[10px] tabular-nums text-[#7D8FA6] truncate">
+              低{Math.round(rm.slopeBreakdown.low * 100)}% · 中
+              {Math.round(rm.slopeBreakdown.medium * 100)}% · 陡
+              {Math.round(rm.slopeBreakdown.steep * 100)}%
+              {rm.slopeBreakdown.extreme > 0
+                ? ` · 极${Math.round(rm.slopeBreakdown.extreme * 100)}%`
+                : ''}
+            </span>
+          </div>
+
+          <div className="bg-[#0B1117] border border-[#1E293B] rounded p-2 flex flex-col gap-1.5">
+            {/* Live hover telemetry strip — fixed single-line height prevents layout-shift hover oscillation */}
+            <div className="flex items-center justify-between text-[11px] h-[18px] leading-[18px] gap-2 overflow-hidden whitespace-nowrap">
+              {activeSample ? (
+                <>
+                  <span className="font-mono tabular-nums text-[#E6EDF3] truncate min-w-0">
+                    {Math.round(activeSample.distKm)}km · 海拔{activeSample.elevM}m
+                  </span>
+                  <span
+                    className="font-mono tabular-nums font-medium shrink-0"
+                    style={{
+                      color: gradientToSlopeHex(isCanal ? 0 : activeSample.gradientMPerKm),
+                    }}
+                  >
+                    坡降 {activeSample.gradientMPerKm}m/km
+                  </span>
+                </>
+              ) : activeReach ? (
+                <>
+                  <span className="font-mono tabular-nums text-[#E6EDF3] truncate min-w-0">
+                    {activeReach.startKm}–{activeReach.endKm}km
+                  </span>
+                  <span
+                    className="font-mono tabular-nums font-medium shrink-0"
+                    style={{
+                      color: gradientToSlopeHex(isCanal ? 0 : activeReach.avgGradientMPerKm),
+                    }}
+                  >
+                    降{activeReach.dropM}m · 坡{activeReach.avgGradientMPerKm}m/km
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[#7D8FA6] truncate min-w-0">
+                    悬停剖面或河段可联动定位地图
+                  </span>
+                  <span className="font-mono tabular-nums text-[#64748B] shrink-0">
+                    源 {rm.highElevM}m
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* River Longitudinal Profile SVG */}
+            <svg
+              viewBox={`0 0 ${svgW} ${svgH}`}
+              className="w-full h-[82px] select-none cursor-crosshair overflow-visible"
+              onMouseMove={handleRiverSvgMove}
+              onMouseLeave={handleClearRiverProbe}
+            >
+              <defs>
+                <linearGradient id="riverElevFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="#0B1117" stopOpacity="0.04" />
+                </linearGradient>
+              </defs>
+
+              <line
+                x1={padL}
+                y1={padT + plotH * 0.5}
+                x2={svgW - padR}
+                y2={padT + plotH * 0.5}
+                stroke="#1E293B"
+                strokeDasharray="2 3"
+                strokeWidth="1"
+              />
+
+              {activeReach && (
+                <rect
+                  x={xOf(activeReach.startKm)}
+                  y={padT}
+                  width={Math.max(3, xOf(activeReach.endKm) - xOf(activeReach.startKm))}
+                  height={plotH}
+                  fill={gradientToSlopeHex(isCanal ? 0 : activeReach.avgGradientMPerKm)}
+                  fillOpacity="0.16"
+                />
+              )}
+
+              {areaPath && <path d={areaPath} fill="url(#riverElevFill)" />}
+
+              {/* Continuous gradient elevation curve by objective local slope gradient */}
+              {rm.samples.slice(0, -1).map((s, idx) => {
+                const next = rm.samples[idx + 1];
+                return (
+                  <line
+                    key={idx}
+                    x1={xOf(s.distKm)}
+                    y1={yOf(s.elevM)}
+                    x2={xOf(next.distKm)}
+                    y2={yOf(next.elevM)}
+                    stroke={fullRiverSegColors[idx]}
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+
+              {/* Bottom continuous sequential slope gradient ribbon */}
+              {rm.samples.slice(0, -1).map((s, idx) => {
+                const next = rm.samples[idx + 1];
+                const midKm = (s.distKm + next.distKm) * 0.5;
+                const inActive =
+                  !activeReach || (midKm >= activeReach.startKm && midKm <= activeReach.endKm);
+                const x1 = xOf(s.distKm);
+                const x2 = xOf(next.distKm);
+                return (
+                  <rect
+                    key={idx}
+                    x={x1}
+                    y={svgH - 7}
+                    width={Math.max(1.5, x2 - x1 + 0.5)}
+                    height="5"
+                    fill={fullRiverSegColors[idx]}
+                    fillOpacity={inActive ? 0.94 : 0.28}
+                  />
+                );
+              })}
+
+              {/* Projected river fords along the longitudinal profile */}
+              {rm.fordPins.map((fp) => {
+                const cx = xOf(fp.distKm);
+                const cy = yOf(fp.elevM);
+                return (
+                  <g key={fp.id}>
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={cx}
+                      y2={padT + plotH}
+                      stroke="#38BDF8"
+                      strokeOpacity="0.45"
+                      strokeDasharray="2 2"
+                      strokeWidth="1"
+                    />
+                    <polygon
+                      points={`${cx},${cy - 3.5} ${cx + 3.5},${cy} ${cx},${cy + 3.5} ${cx - 3.5},${cy}`}
+                      fill="#38BDF8"
+                      stroke="#090F16"
+                      strokeWidth="1"
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Active vertical crosshair probe */}
+              {activeSample && (
+                <g>
+                  <line
+                    x1={xOf(activeSample.distKm)}
+                    y1={padT}
+                    x2={xOf(activeSample.distKm)}
+                    y2={padT + plotH}
+                    stroke="#F8FAFC"
+                    strokeOpacity="0.55"
+                    strokeDasharray="2 2"
+                    strokeWidth="1"
+                  />
+                  <circle
+                    cx={xOf(activeSample.distKm)}
+                    cy={yOf(activeSample.elevM)}
+                    r="3.5"
+                    fill={gradientToSlopeHex(isCanal ? 0 : activeSample.gradientMPerKm)}
+                    stroke="#F8FAFC"
+                    strokeWidth="1.2"
+                  />
+                </g>
+              )}
+            </svg>
+
+            <div className="flex items-center justify-between text-[10px] text-[#64748B]">
+              <span>上游源头（0 km）</span>
+              <span>下游汇口（{rm.lengthKm} km）</span>
+            </div>
+          </div>
+
+          {/* Pure Objective Elevation & Gradient Reach List */}
+          <div className="flex flex-col gap-1" onMouseLeave={handleClearRiverProbe}>
+            {rm.reaches.map((rc) => {
+              const isActive = hoveredSpanIdx === rc.index;
+              const col = gradientToSlopeHex(isCanal ? 0 : rc.avgGradientMPerKm);
+              return (
+                <button
+                  key={rc.index}
+                  type="button"
+                  onMouseEnter={() => {
+                    setHoveredSampleIdx(null);
+                    setHoveredSpanIdx(rc.index);
+                    onHoverRouteProbe?.({
+                      targetKind: 'river',
+                      routeId: river.id,
+                      lon: rc.midLon,
+                      lat: rc.midLat,
+                      distKm: Math.round((rc.startKm + rc.endKm) / 2),
+                      elevM: rc.midElevM,
+                      cost: 0,
+                      level: slopeToProbeLevel(rc.slopeBand),
+                      label: `坡降 ${rc.avgGradientMPerKm}m/km`,
+                      colorHex: col,
+                      spanCoords: rc.coords,
+                      spanColors: rc.segmentColors,
+                    });
+                  }}
+                  onClick={() => onJumpCamera(rc.midLon, rc.midLat, 2.5)}
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-left transition-colors cursor-pointer font-mono tabular-nums ${
+                    isActive
+                      ? 'bg-[#162231] border-[#38BDF8]/60'
+                      : 'bg-[#0E151E] hover:bg-[#14202E] border-[#1E293B]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 whitespace-nowrap">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: col }}
+                    />
+                    <span className="text-[11px] text-[#E6EDF3] shrink-0">
+                      {rc.startKm}–{rc.endKm} km
+                    </span>
+                    <span className="text-[10px] text-[#64748B] truncate">
+                      {rc.startElevM}→{rc.endElevM}m
+                    </span>
+                  </div>
+                  <span className="text-[11px] shrink-0 whitespace-nowrap" style={{ color: col }}>
+                    {rc.avgGradientMPerKm} m/km
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* River Fords along this River */}
+        <div className="flex flex-col gap-1.5 text-xs border-t border-[#202B3A] pt-3">
+          <div className="flex items-center justify-between text-[#94A3B8]">
+            <span>沿河已设津渡</span>
+            <span className="font-mono text-[11px] text-[#64748B]">{rm.nearbyFords.length} 处</span>
+          </div>
+          {rm.nearbyFords.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              {rm.nearbyFords.map((cp) => (
+                <button
+                  key={cp.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect({ kind: 'chokepoint', id: cp.id });
+                    onJumpCamera(cp.lon, cp.lat, getChokepointCameraFocusZoom(cp.tier));
+                  }}
+                  className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-[#38BDF8] font-medium">{cp.name}</span>
+                  <span className="text-[11px] text-[#8B9BB0]">
+                    {CHOKEPOINT_TIER_LABELS[cp.tier]}津渡
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="px-2.5 py-1.5 bg-[#0E151E] border border-[#1E293B] rounded text-[11px] text-[#64748B]">
+              沿河暂无津渡节点
+            </div>
+          )}
+        </div>
+
+        {/* Overlapping Manual Waterway Routes */}
+        {rm.overlappingWaterRoutes.length > 0 && (
+          <div className="flex flex-col gap-1.5 text-xs border-t border-[#202B3A] pt-3">
+            <div className="flex items-center justify-between text-[#94A3B8]">
+              <span>沿线关联水路航道</span>
+              <span className="font-mono text-[11px] text-[#64748B]">
+                {rm.overlappingWaterRoutes.length} 条
+              </span>
+            </div>
+            <div className="flex flex-col gap-1">
+              {rm.overlappingWaterRoutes.map((rt) => (
+                <button
+                  key={rt.id}
+                  type="button"
+                  onClick={() => onSelect({ kind: 'route', id: rt.id })}
+                  className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-[#7DD3FC] truncate">
+                    {getRouteDisplayName(rt, settlementsById, era)}
+                  </span>
+                  <span className="text-[10px] text-[#64748B] shrink-0 ml-2">查看剖面</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Traversed Settlement Territories */}
+        {rm.traversedSettlementIds.length > 0 && (
+          <div className="flex flex-col gap-1.5 text-xs border-t border-[#202B3A] pt-3">
+            <div className="flex items-center justify-between text-[#94A3B8]">
+              <span>流经城邑领地</span>
+              <span className="font-mono text-[11px] text-[#64748B]">
+                {rm.traversedSettlementIds.length} 城
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {rm.traversedSettlementIds.map((sid) => {
+                const st = settlementsById[sid];
+                if (!st) return null;
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() => {
+                      onSelect({ kind: 'settlement', id: sid });
+                      onJumpCamera(st.lon, st.lat, getTierCameraFocusZoom(st.tier));
+                    }}
+                    className="px-2 py-1 bg-[#0E151E] hover:bg-[#182332] border border-[#1E293B] rounded text-[11px] text-[#CBD5E1] transition-colors cursor-pointer"
+                  >
+                    {getSettlementDisplayName(st, era)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {hydro.note && (
+          <div className="border-t border-[#202B3A] pt-3 text-[11px] text-[#7D8FA6] leading-relaxed">
+            {hydro.note}
+          </div>
+        )}
+      </aside>
+    );
+  }
+
+  // Natural Lake / Marsh Inspector
+  if (selected.kind === 'marsh' && selectedMarsh && selectedMarshMetrics) {
+    const marsh = selectedMarsh;
+    const mm = selectedMarshMetrics;
+    const hydro = getMarshHydrology(marsh);
+    const isLake = marsh.kind === 'lake';
+
+    return (
+      <aside className="w-[310px] shrink-0 h-full bg-[#111822] border-l border-[#243040] overflow-y-auto p-4 flex flex-col gap-5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[11px] flex items-center gap-1.5 text-[#38BDF8]">
+              <span>{isLake ? '湖泊' : '沼泽'}</span>
+              <span className="text-[#475569]">·</span>
+              <span className="text-[#8B9BB0]">{RIVER_BASIN_LABELS[hydro.basin]}</span>
+            </div>
+            <h2 className="text-base font-semibold text-[#E6EDF3] mt-0.5">{marsh.name}</h2>
+            <div className="text-[11px] text-[#7D8FA6] mt-0.5">
+              {marsh.paleoOnly ? '先秦古大泽（仅古地理模式显现）' : '古今延续大型水域'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onJumpCamera(marsh.lon, marsh.lat, 2.4)}
+              className="p-1.5 text-[#8B9BB0] hover:text-[#E5A93B] cursor-pointer"
+              title="定位至此水域"
+            >
+              <Compass className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              className="p-1.5 text-[#8B9BB0] hover:text-[#E6EDF3] cursor-pointer"
+              title="关闭"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Pure Objective Lake / Marsh KPIs */}
+        <div className="grid grid-cols-2 gap-3 text-xs border-y border-[#202B3A] py-3 font-mono tabular-nums">
+          <div>
+            <div className="text-[#64748B] font-sans">实测面积</div>
+            <div className="text-sm text-[#E6EDF3] mt-0.5">{mm.areaKm2.toLocaleString()} km²</div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">岸线周长</div>
+            <div className="text-sm text-[#7DD3FC] mt-0.5">{mm.perimeterKm} km</div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">水域形态</div>
+            <div className="text-[13px] text-[#CBD5E1] font-sans mt-0.5">
+              {isLake ? '湖泊' : '沼泽'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#64748B] font-sans">所属流域</div>
+            <div className="text-[13px] text-[#CBD5E1] font-sans mt-0.5">
+              {RIVER_BASIN_LABELS[hydro.basin]}
+            </div>
+          </div>
+        </div>
+
+        {/* Adjacent Settlements */}
+        {mm.adjacentSettlementIds.length > 0 && (
+          <div className="flex flex-col gap-1.5 text-xs border-t border-[#202B3A] pt-3">
+            <div className="flex items-center justify-between text-[#94A3B8]">
+              <span>毗邻城邑领地</span>
+              <span className="font-mono text-[11px] text-[#64748B]">
+                {mm.adjacentSettlementIds.length} 城
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {mm.adjacentSettlementIds.map((sid) => {
+                const st = settlementsById[sid];
+                if (!st) return null;
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() => {
+                      onSelect({ kind: 'settlement', id: sid });
+                      onJumpCamera(st.lon, st.lat, getTierCameraFocusZoom(st.tier));
+                    }}
+                    className="px-2 py-1 bg-[#0E151E] hover:bg-[#182332] border border-[#1E293B] rounded text-[11px] text-[#CBD5E1] transition-colors cursor-pointer"
+                  >
+                    {getSettlementDisplayName(st, era)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Nearby Fords */}
+        {mm.nearbyFords.length > 0 && (
+          <div className="flex flex-col gap-1.5 text-xs border-t border-[#202B3A] pt-3">
+            <span className="text-[#94A3B8]">周边重要津渡</span>
+            <div className="flex flex-col gap-1">
+              {mm.nearbyFords.map((cp) => (
+                <button
+                  key={cp.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect({ kind: 'chokepoint', id: cp.id });
+                    onJumpCamera(cp.lon, cp.lat, getChokepointCameraFocusZoom(cp.tier));
+                  }}
+                  className="flex items-center justify-between px-2.5 py-1.5 bg-[#0E151E] hover:bg-[#162231] border border-[#1E293B] rounded text-left transition-colors cursor-pointer"
+                >
+                  <span className="text-[#38BDF8] font-medium">{cp.name}</span>
+                  <span className="text-[11px] text-[#8B9BB0]">
+                    {CHOKEPOINT_TIER_LABELS[cp.tier]}津渡
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {hydro.note && (
+          <div className="border-t border-[#202B3A] pt-3 text-[11px] text-[#7D8FA6] leading-relaxed">
+            {hydro.note}
+          </div>
+        )}
+      </aside>
+    );
+  }
+
   // Route Inspector
-  const route = routes.find((r) => r.id === selected.id);
-  if (!route) return null;
+  const route = selectedRoute;
+  if (!route || !selectedRouteMetrics || !selectedRouteProfile) return null;
   const fromS = settlementsById[route.from];
   const toS = settlementsById[route.to];
-  const metrics = computeRouteMetrics(route, settlementsById, dem, config, routePaths?.[route.id]);
+  const metrics = selectedRouteMetrics;
 
   const pairRoutes = routes.filter(
     (r) =>
@@ -1555,49 +2447,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div className="text-[#64748B] font-sans">峰值阻力 / 判定</div>
           <div className="text-sm text-[#CBD5E1] font-sans mt-0.5">
             {route.routeType === 'river_way'
-              ? '水运畅通'
+              ? `${metrics.maxSegmentCost.toFixed(2)}× · ${
+                  metrics.crossesMountain
+                    ? '峡谷险滩'
+                    : metrics.traversalIndex >= 0.6 || metrics.maxSegmentCost >= 0.72
+                      ? '常规航道'
+                      : '黄金水道'
+                }`
               : `${metrics.maxSegmentCost}× · ${
                   metrics.crossesMountain ? '翻山瓶颈' : metrics.crossesRiver ? '涉水通道' : '平川通途'
                 }`}
           </div>
         </div>
-      </div>
-
-      {/* Unified Route Difficulty Profile Bar matching the Cost Heatmap & Colored Route */}
-      <div className="text-xs flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[#94A3B8]">
-          <span>沿途路段阻力分布（同热图标尺）</span>
-          {route.routeType === 'river_way' ? (
-            <span className="text-[#38BDF8] font-mono">水路 100%</span>
-          ) : (
-            <span className="font-mono text-[11px] tabular-nums text-[#7D8FA6]">
-              绿{Math.round(metrics.difficultyBreakdown.smooth * 100)}% · 黄
-              {Math.round(metrics.difficultyBreakdown.moderate * 100)}% · 红
-              {Math.round(metrics.difficultyBreakdown.hard * 100)}%
-            </span>
-          )}
-        </div>
-        {route.routeType === 'river_way' ? (
-          <div className="w-full h-2 rounded overflow-hidden bg-[#38BDF8]" title="水路通航通道" />
-        ) : (
-          <div className="w-full h-2 rounded overflow-hidden flex bg-[#0B1117]">
-            <div
-              style={{ width: `${metrics.difficultyBreakdown.smooth * 100}%` }}
-              className="bg-[#22C55E]"
-              title="畅通平途"
-            />
-            <div
-              style={{ width: `${metrics.difficultyBreakdown.moderate * 100}%` }}
-              className="bg-[#FACC15]"
-              title="丘陵缓阻"
-            />
-            <div
-              style={{ width: `${metrics.difficultyBreakdown.hard * 100}%` }}
-              className="bg-[#EF4444]"
-              title="险峻瓶颈"
-            />
-          </div>
-        )}
       </div>
 
       <div className="flex flex-col gap-3 text-xs">
@@ -1716,6 +2577,359 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           />
         </label>
       </div>
+
+      {/* Interactive Sequential Along-Route Elevation & Resistance Profile (Start -> End) */}
+      {(() => {
+        const fromLabel = fromS ? getSettlementDisplayName(fromS, era) : '起点';
+        const toLabel = toS ? getSettlementDisplayName(toS, era) : '终点';
+        const profile = selectedRouteProfile;
+        const isWaterLevel = (lvl: RouteProfileLevel) =>
+          lvl === 'water_smooth' || lvl === 'water_moderate' || lvl === 'water_hard';
+        const levelColor = (lvl: RouteProfileLevel) =>
+          lvl === 'water_smooth'
+            ? '#38BDF8'
+            : lvl === 'water_moderate'
+              ? '#F59E0B'
+              : lvl === 'water_hard'
+                ? '#F97316'
+                : lvl === 'hard'
+                  ? '#EF4444'
+                  : lvl === 'moderate'
+                    ? '#F59E0B'
+                    : '#22C55E';
+
+        const svgW = 268;
+        const svgH = 82;
+        const padL = 4;
+        const padR = 4;
+        const padT = 12;
+        const padB = 12;
+        const plotW = svgW - padL - padR;
+        const plotH = svgH - padT - padB;
+        const maxScaleElev = Math.max(220, profile.maxElevM * 1.15);
+        const totalKm = Math.max(1, profile.totalKm);
+        const xOf = (km: number) => padL + (km / totalKm) * plotW;
+        const yOf = (elev: number) => padT + plotH - (Math.max(0, elev) / maxScaleElev) * plotH;
+
+        const areaPath =
+          profile.samples.length >= 2
+            ? [
+                `M ${xOf(profile.samples[0].distKm).toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+                ...profile.samples.map(
+                  (s) => `L ${xOf(s.distKm).toFixed(1)} ${yOf(s.elevM).toFixed(1)}`
+                ),
+                `L ${xOf(profile.samples[profile.samples.length - 1].distKm).toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+                'Z',
+              ].join(' ')
+            : '';
+
+        const activeSample =
+          hoveredSampleIdx !== null && profile.samples[hoveredSampleIdx]
+            ? profile.samples[hoveredSampleIdx]
+            : null;
+        const activeSpan =
+          hoveredSpanIdx !== null && profile.spans[hoveredSpanIdx]
+            ? profile.spans[hoveredSpanIdx]
+            : null;
+
+        const handleSvgMove = (e: React.MouseEvent<SVGSVGElement>) => {
+          if (profile.samples.length === 0) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+          const idx = Math.round(relX * (profile.samples.length - 1));
+          if (idx === hoveredSampleIdx && hoveredSpanIdx === null) return;
+          const s = profile.samples[idx];
+          setHoveredSampleIdx(idx);
+          setHoveredSpanIdx(null);
+          if (s && onHoverRouteProbe) {
+            onHoverRouteProbe({
+              routeId: route.id,
+              lon: s.lon,
+              lat: s.lat,
+              distKm: s.distKm,
+              elevM: s.elevM,
+              cost: s.cost,
+              level: s.level,
+              label: getRouteLevelLabel(s.level, s.isRiver),
+            });
+          }
+        };
+
+        const handleClearProbe = () => {
+          setHoveredSampleIdx(null);
+          setHoveredSpanIdx(null);
+          onHoverRouteProbe?.(null);
+        };
+
+        return (
+          <div className="text-xs flex flex-col gap-2 pt-3 border-t border-[#202B3A]">
+            <div className="flex items-center justify-between text-[#94A3B8]">
+              <span>沿程地形与阻力剖面</span>
+              {route.routeType === 'river_way' ? (
+                <span className="font-mono text-[11px] tabular-nums text-[#7D8FA6]">
+                  缓{Math.round(metrics.difficultyBreakdown.smooth * 100)}% · 急
+                  {Math.round(metrics.difficultyBreakdown.moderate * 100)}% · 险
+                  {Math.round(metrics.difficultyBreakdown.hard * 100)}%
+                </span>
+              ) : (
+                <span className="font-mono text-[11px] tabular-nums text-[#7D8FA6]">
+                  绿{Math.round(metrics.difficultyBreakdown.smooth * 100)}% · 黄
+                  {Math.round(metrics.difficultyBreakdown.moderate * 100)}% · 红
+                  {Math.round(metrics.difficultyBreakdown.hard * 100)}%
+                </span>
+              )}
+            </div>
+
+            <div className="bg-[#0B1117] border border-[#1E293B] rounded p-2 flex flex-col gap-1.5">
+              {/* Live hover telemetry strip — fixed single-line height prevents layout-shift hover oscillation */}
+              <div className="flex items-center justify-between gap-2 text-[11px] h-[18px] leading-[18px] overflow-hidden whitespace-nowrap">
+                {activeSample ? (
+                  <>
+                    <span className="font-mono tabular-nums text-[#E6EDF3] truncate min-w-0">
+                      距{fromLabel} {Math.round(activeSample.distKm)}km · {activeSample.elevM}m
+                    </span>
+                    <span
+                      className="font-mono tabular-nums font-medium shrink-0"
+                      style={{ color: levelColor(activeSample.level) }}
+                    >
+                      {`${
+                        isWaterLevel(activeSample.level)
+                          ? activeSample.cost.toFixed(2)
+                          : activeSample.cost.toFixed(1)
+                      }× ${getRouteLevelLabel(activeSample.level, activeSample.isRiver)}`}
+                    </span>
+                  </>
+                ) : activeSpan ? (
+                  <>
+                    <span className="font-mono tabular-nums text-[#E6EDF3] truncate min-w-0">
+                      {activeSpan.startKm}–{activeSpan.endKm}km
+                    </span>
+                    <span
+                      className="font-mono tabular-nums font-medium shrink-0"
+                      style={{ color: levelColor(activeSpan.level) }}
+                    >
+                      {isWaterLevel(activeSpan.level)
+                        ? `均${activeSpan.avgCost.toFixed(2)}× · 峰${activeSpan.maxCost.toFixed(2)}×`
+                        : `均${activeSpan.avgCost.toFixed(1)}× · 峰${activeSpan.maxCost}×`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[#7D8FA6] truncate min-w-0">
+                      悬停剖面或分段可联动定位地图
+                    </span>
+                    <span className="font-mono tabular-nums text-[#64748B] shrink-0">
+                      峰 {profile.maxElevM}m
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* Sequential Elevation + Per-Segment Resistance SVG */}
+              <svg
+                viewBox={`0 0 ${svgW} ${svgH}`}
+                className="w-full h-[82px] select-none cursor-crosshair overflow-visible"
+                onMouseMove={handleSvgMove}
+                onMouseLeave={handleClearProbe}
+              >
+                <defs>
+                  <linearGradient id="routeElevFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#94A3B8" stopOpacity="0.24" />
+                    <stop offset="100%" stopColor="#0B1117" stopOpacity="0.04" />
+                  </linearGradient>
+                </defs>
+
+                {/* Subtle altitude reference line */}
+                <line
+                  x1={padL}
+                  y1={padT + plotH * 0.5}
+                  x2={svgW - padR}
+                  y2={padT + plotH * 0.5}
+                  stroke="#1E293B"
+                  strokeDasharray="2 3"
+                  strokeWidth="1"
+                />
+
+                {/* Hovered span band highlight */}
+                {activeSpan && (
+                  <rect
+                    x={xOf(activeSpan.startKm)}
+                    y={padT}
+                    width={Math.max(3, xOf(activeSpan.endKm) - xOf(activeSpan.startKm))}
+                    height={plotH}
+                    fill={levelColor(activeSpan.level)}
+                    fillOpacity="0.16"
+                  />
+                )}
+
+                {/* Elevation silhouette fill */}
+                {areaPath && <path d={areaPath} fill="url(#routeElevFill)" />}
+
+                {/* Per-segment color-coded elevation line */}
+                {profile.samples.slice(0, -1).map((s, idx) => {
+                  const next = profile.samples[idx + 1];
+                  const segLevel: RouteProfileLevel =
+                    s.level === 'water_hard' || next.level === 'water_hard'
+                      ? 'water_hard'
+                      : s.level === 'water_moderate' || next.level === 'water_moderate'
+                        ? 'water_moderate'
+                        : s.level === 'hard' || next.level === 'hard'
+                          ? 'hard'
+                          : s.level === 'moderate' || next.level === 'moderate'
+                            ? 'moderate'
+                            : s.level;
+                  const col = levelColor(segLevel);
+                  return (
+                    <line
+                      key={idx}
+                      x1={xOf(s.distKm)}
+                      y1={yOf(s.elevM)}
+                      x2={xOf(next.distKm)}
+                      y2={yOf(next.elevM)}
+                      stroke={col}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  );
+                })}
+
+                {/* Bottom sequential resistance ribbon (Start -> End true order) */}
+                {profile.spans.map((sp) => (
+                  <rect
+                    key={sp.index}
+                    x={xOf(sp.startKm)}
+                    y={svgH - 7}
+                    width={Math.max(2, xOf(sp.endKm) - xOf(sp.startKm))}
+                    height="5"
+                    rx="1"
+                    fill={levelColor(sp.level)}
+                    fillOpacity={hoveredSpanIdx === null || hoveredSpanIdx === sp.index ? 0.92 : 0.35}
+                  />
+                ))}
+
+                {/* Attached Chokepoints / Fords projected on exact km */}
+                {profile.chokepoints.map((cpPin) => {
+                  const cx = xOf(cpPin.distKm);
+                  const cy = yOf(cpPin.elevM);
+                  const pinCol = cpPin.kind === 'river_ford' ? '#38BDF8' : '#F59E0B';
+                  return (
+                    <g key={cpPin.id}>
+                      <line
+                        x1={cx}
+                        y1={cy}
+                        x2={cx}
+                        y2={padT + plotH}
+                        stroke={pinCol}
+                        strokeOpacity="0.45"
+                        strokeDasharray="2 2"
+                        strokeWidth="1"
+                      />
+                      <polygon
+                        points={`${cx},${cy - 4} ${cx + 3.5},${cy} ${cx},${cy + 4} ${cx - 3.5},${cy}`}
+                        fill="#0B1117"
+                        stroke={pinCol}
+                        strokeWidth="1.3"
+                      />
+                      <text
+                        x={Math.max(20, Math.min(svgW - 20, cx))}
+                        y={Math.max(9, cy - 6)}
+                        textAnchor="middle"
+                        fill={pinCol}
+                        fontSize="8.5"
+                      >
+                        {cpPin.name}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Active hover vertical crosshair + dot */}
+                {activeSample && (
+                  <g>
+                    <line
+                      x1={xOf(activeSample.distKm)}
+                      y1={padT}
+                      x2={xOf(activeSample.distKm)}
+                      y2={svgH - 2}
+                      stroke="#E2E8F0"
+                      strokeOpacity="0.7"
+                      strokeWidth="1"
+                      strokeDasharray="2 2"
+                    />
+                    <circle
+                      cx={xOf(activeSample.distKm)}
+                      cy={yOf(activeSample.elevM)}
+                      r="3.5"
+                      fill={levelColor(activeSample.level)}
+                      stroke="#F8FAFC"
+                      strokeWidth="1.5"
+                    />
+                  </g>
+                )}
+              </svg>
+
+              {/* Start -> End Axis Labels */}
+              <div className="flex items-center justify-between text-[10px] text-[#7D8FA6]">
+                <span className="truncate max-w-[115px]">{fromLabel}（0 km）</span>
+                <span className="truncate max-w-[115px] text-right">
+                  {toLabel}（{profile.totalKm} km）
+                </span>
+              </div>
+            </div>
+
+            {/* Ordered Start -> End Contiguous Terrain Spans */}
+            {profile.spans.length > 0 && (
+              <div className="flex flex-col gap-1" onMouseLeave={handleClearProbe}>
+                {profile.spans.map((sp) => {
+                  const isActive = hoveredSpanIdx === sp.index;
+                  const col = levelColor(sp.level);
+                  return (
+                    <div
+                      key={sp.index}
+                      onMouseEnter={() => {
+                        setHoveredSpanIdx(sp.index);
+                        setHoveredSampleIdx(null);
+                        onHoverRouteProbe?.({
+                          routeId: route.id,
+                          lon: sp.midLon,
+                          lat: sp.midLat,
+                          distKm: sp.midDistKm,
+                          elevM: sp.midElevM,
+                          cost: sp.avgCost,
+                          level: sp.level,
+                          label: sp.label,
+                          spanCoords: sp.coords,
+                        });
+                      }}
+                      className={`flex items-center justify-between px-2 py-1 rounded border text-[11px] transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#16202D] border-[#475569] text-[#F1F5F9]'
+                          : 'bg-[#0E151E] border-[#1A2433] text-[#CBD5E1] hover:border-[#334155]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: col }}
+                        />
+                        <span className="font-mono tabular-nums text-[#94A3B8] shrink-0">
+                          {sp.startKm}–{sp.endKm}km
+                        </span>
+                        <span className="truncate">{sp.label}</span>
+                      </div>
+                      <span className="font-mono tabular-nums text-[10px] text-[#8B9BB0] shrink-0 ml-2">
+                        {isWaterLevel(sp.level)
+                          ? `${sp.avgCost.toFixed(2)}× · 顶${sp.maxElevM}m`
+                          : `${sp.avgCost.toFixed(1)}× · 顶${sp.maxElevM}m`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </aside>
   );
 };

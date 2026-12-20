@@ -10,6 +10,8 @@ import {
   FACTIONS,
   GEO_REGIONS,
   getChokepointFaction,
+  getMarshHydrology,
+  getRiverHydrology,
   getRouteDisplayName,
   getSettlementDisplayName,
   getSettlementGeoRegionId,
@@ -17,6 +19,8 @@ import {
   inferGeoRegionFromLonLat,
   MARSH_ZONES,
   MOUNTAIN_RIDGES,
+  RIVER_BASIN_LABELS,
+  RIVER_TIER_LABELS,
   RIVERS,
 } from '../data/warringStatesData';
 import {
@@ -34,8 +38,11 @@ import {
 import { sampleElevationAt } from './demGenerator';
 import {
   computeAllRoutePaths,
+  computeMarshHydrologyMetrics,
+  computeRiverHydrologyMetrics,
   computeRouteMetrics,
   computeRoutePath,
+  computeWaterwaySegmentCosts,
   costToTrafficRgb,
   evaluateLandTraversalCost,
   getFordsLockingWaterway,
@@ -80,20 +87,17 @@ function computeRouteSegmentCosts(
   dem: DEMGrid,
   config: VoronoiConfig
 ): { segmentCosts: number[]; avgSegmentCost: number } {
+  if (route.routeType === 'river_way') {
+    return computeWaterwaySegmentCosts(pathCoords, dem);
+  }
   if (pathCoords.length < 2) {
-    const base = route.routeType === 'river_way' ? 0.65 : 1.0;
-    return { segmentCosts: [], avgSegmentCost: base };
+    return { segmentCosts: [], avgSegmentCost: 1.0 };
   }
 
   const segmentCosts: number[] = [];
   let sum = 0;
 
   for (let i = 0; i < pathCoords.length - 1; i++) {
-    if (route.routeType === 'river_way') {
-      segmentCosts.push(0.65);
-      sum += 0.65;
-      continue;
-    }
     const [lon1, lat1] = pathCoords[i];
     const [lon2, lat2] = pathCoords[i + 1];
     const midLon = (lon1 + lon2) * 0.5;
@@ -141,6 +145,16 @@ export interface GeoRegionAggregate {
     hill: number;
     mountain: number;
     water: number;
+  };
+  derived_metrics: {
+    farming_suitability: number;
+    cavalry_suitability: number;
+    defense_ruggedness: number;
+    avg_tri_m: number;
+    navigable_river_km: number;
+    river_density_per_1000km2: number;
+    coastline_km: number;
+    is_coastal: boolean;
   };
   internal_route_ids: string[];
   cross_region_route_ids: string[];
@@ -199,6 +213,12 @@ export function buildGeoRegionAggregates(
     let wHill = 0;
     let wMountain = 0;
     let wWater = 0;
+    let wFarm = 0;
+    let wCav = 0;
+    let wDef = 0;
+    let wTri = 0;
+    let totalRiverKm = 0;
+    let totalCoastKm = 0;
 
     for (const s of members) {
       const st = voronoi.statsById[s.id];
@@ -210,6 +230,14 @@ export function buildGeoRegionAggregates(
         wHill += st.terrainComposition.hill * area;
         wMountain += st.terrainComposition.mountain * area;
         wWater += st.terrainComposition.water * area;
+      }
+      if (st?.derivedMetrics) {
+        wFarm += st.derivedMetrics.farmingSuitability * area;
+        wCav += st.derivedMetrics.cavalrySuitability * area;
+        wDef += st.derivedMetrics.defenseRuggedness * area;
+        wTri += st.derivedMetrics.avgTriM * area;
+        totalRiverKm += st.derivedMetrics.navigableRiverKm;
+        totalCoastKm += st.derivedMetrics.coastlineKm;
       }
     }
 
@@ -247,6 +275,16 @@ export function buildGeoRegionAggregates(
         hill: Number((wHill / denom).toFixed(2)),
         mountain: Number((wMountain / denom).toFixed(2)),
         water: Number((wWater / denom).toFixed(2)),
+      },
+      derived_metrics: {
+        farming_suitability: totalArea > 0 ? Math.round(wFarm / denom) : 0,
+        cavalry_suitability: totalArea > 0 ? Math.round(wCav / denom) : 0,
+        defense_ruggedness: totalArea > 0 ? Math.round(wDef / denom) : 0,
+        avg_tri_m: totalArea > 0 ? Math.round(wTri / denom) : 0,
+        navigable_river_km: Math.round(totalRiverKm),
+        river_density_per_1000km2: Number(((totalRiverKm / denom) * 1000).toFixed(1)),
+        coastline_km: Math.round(totalCoastKm),
+        is_coastal: totalCoastKm >= 15,
       },
       internal_route_ids: internalRoutes,
       cross_region_route_ids: crossRoutes,
@@ -505,6 +543,18 @@ export function buildMasterGeoJSON(
         avg_elevation_m: stats?.avgElevationM ?? 0,
         max_elevation_m: stats?.maxElevationM ?? 0,
         terrain_composition: stats?.terrainComposition ?? { plain: 0, hill: 0, mountain: 0, water: 0 },
+        derived_metrics: stats?.derivedMetrics
+          ? {
+              farming_suitability: stats.derivedMetrics.farmingSuitability,
+              cavalry_suitability: stats.derivedMetrics.cavalrySuitability,
+              defense_ruggedness: stats.derivedMetrics.defenseRuggedness,
+              avg_tri_m: stats.derivedMetrics.avgTriM,
+              navigable_river_km: stats.derivedMetrics.navigableRiverKm,
+              river_density_per_1000km2: stats.derivedMetrics.riverDensityPer1000Km2,
+              coastline_km: stats.derivedMetrics.coastlineKm,
+              is_coastal: stats.derivedMetrics.isCoastal,
+            }
+          : null,
         adjacency: (stats?.adjacencies ?? []).map((adj) => ({
           neighbor_settlement_id: adj.neighborId,
           border_type: adj.borderType,
@@ -516,38 +566,81 @@ export function buildMasterGeoJSON(
     };
   });
 
-  const riverFeatures = rivers.map((rv) => ({
-    type: 'Feature',
-    id: rv.id,
-    geometry: {
-      type: 'LineString',
-      coordinates: rv.points.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]),
-    },
-    properties: {
-      feature_type: 'river',
-      name: rv.name,
-      width_km: rv.widthKm,
-      barrier_strength: rv.barrierStrength,
-      paleo_only: Boolean(rv.paleoOnly),
-      modern_only: Boolean(rv.modernOnly),
-    },
-  }));
+  const riverFeatures = rivers.map((rv) => {
+    const hydro = getRiverHydrology(rv);
+    const hm = computeRiverHydrologyMetrics(
+      rv,
+      dem,
+      voronoi,
+      settlements,
+      chokepoints,
+      routes,
+      allRoutePaths
+    );
+    return {
+      type: 'Feature',
+      id: rv.id,
+      geometry: {
+        type: 'LineString',
+        coordinates: rv.points.map(([lo, la]) => [Number(lo.toFixed(4)), Number(la.toFixed(4))]),
+      },
+      properties: {
+        feature_type: 'river',
+        name: rv.name,
+        river_tier: hydro.riverTier,
+        river_tier_label: RIVER_TIER_LABELS[hydro.riverTier],
+        basin: hydro.basin,
+        basin_label: RIVER_BASIN_LABELS[hydro.basin],
+        length_km: hm.lengthKm,
+        high_elev_m: hm.highElevM,
+        low_elev_m: hm.lowElevM,
+        elevation_drop_m: hm.elevationDropM,
+        avg_gradient_m_per_km: hm.avgGradientMPerKm,
+        max_gradient_m_per_km: hm.maxGradientMPerKm,
+        slope_breakdown: hm.slopeBreakdown,
+        reaches: hm.reaches.map((rc) => ({
+          index: rc.index,
+          start_km: rc.startKm,
+          end_km: rc.endKm,
+          length_km: rc.lengthKm,
+          start_elev_m: rc.startElevM,
+          end_elev_m: rc.endElevM,
+          elevation_drop_m: rc.dropM,
+          avg_gradient_m_per_km: rc.avgGradientMPerKm,
+          slope_band: rc.slopeBand,
+        })),
+        nearby_fords: hm.nearbyFords.map((cp) => cp.id),
+        paleo_only: Boolean(rv.paleoOnly),
+        modern_only: Boolean(rv.modernOnly),
+        note: hydro.note,
+      },
+    };
+  });
 
-  const marshFeatures = marshes.map((m) => ({
-    type: 'Feature',
-    id: m.id,
-    geometry: {
-      type: 'Polygon',
-      coordinates: [marshToPolygonRing(m)],
-    },
-    properties: {
-      feature_type: 'marsh',
-      water_kind: m.kind,
-      name: m.name,
-      paleo_only: m.paleoOnly,
-      center: [Number(m.lon.toFixed(4)), Number(m.lat.toFixed(4))],
-    },
-  }));
+  const marshFeatures = marshes.map((m) => {
+    const hydro = getMarshHydrology(m);
+    const mm = computeMarshHydrologyMetrics(m, dem, voronoi, settlements, chokepoints);
+    return {
+      type: 'Feature',
+      id: m.id,
+      geometry: {
+        type: 'Polygon',
+        coordinates: [marshToPolygonRing(m)],
+      },
+      properties: {
+        feature_type: 'marsh',
+        water_kind: m.kind,
+        name: m.name,
+        basin: hydro.basin,
+        basin_label: RIVER_BASIN_LABELS[hydro.basin],
+        area_km2: mm.areaKm2,
+        perimeter_km: mm.perimeterKm,
+        paleo_only: m.paleoOnly,
+        center: [Number(m.lon.toFixed(4)), Number(m.lat.toFixed(4))],
+        note: hydro.note,
+      },
+    };
+  });
 
   const mountainFeatures = mountainRidges.map((mt) => ({
     type: 'Feature',
@@ -1133,6 +1226,7 @@ export function buildEngineRuntimeJSON(
       settlementIds: gr.settlement_ids,
       areaKm2: gr.area_km2_approx,
       avgElevM: gr.avg_elevation_m,
+      derivedMetrics: gr.derived_metrics,
     })),
     nodes: settlements.map((s, idx) => {
       const regionId = getSettlementGeoRegionId(s);
@@ -1152,6 +1246,7 @@ export function buildEngineRuntimeJSON(
         elevM: sampleElevationAt(dem, s.lon, s.lat),
         areaKm2: st?.areaKm2Approx ?? 0,
         terrain: st?.terrainComposition,
+        derivedMetrics: st?.derivedMetrics ?? null,
         adjacencies: (st?.adjacencies ?? []).map((adj) => ({
           neighborId: adj.neighborId,
           borderType: adj.borderType,
@@ -1216,20 +1311,60 @@ export function buildEngineRuntimeJSON(
         };
       }),
     naturalFeatures: {
-      rivers: rivers.map((rv) => ({
-        id: rv.id,
-        name: rv.name,
-        widthKm: rv.widthKm,
-        barrierStrength: rv.barrierStrength,
-        pathGamePos: rv.points.map(([lo, la]) => toGamePos(lo, la)),
-      })),
-      marshes: marshes.map((m) => ({
-        id: m.id,
-        name: m.name,
-        kind: m.kind,
-        centerGamePos: toGamePos(m.lon, m.lat),
-        polygonGamePos: marshToPolygonRing(m).map(([lo, la]) => toGamePos(lo, la)),
-      })),
+      rivers: rivers.map((rv) => {
+        const hydro = getRiverHydrology(rv);
+        const hm = computeRiverHydrologyMetrics(
+          rv,
+          dem,
+          voronoi,
+          settlements,
+          chokepoints,
+          routes,
+          graphRoutePaths
+        );
+        return {
+          id: rv.id,
+          name: rv.name,
+          riverTier: hydro.riverTier,
+          basin: hydro.basin,
+          lengthKm: hm.lengthKm,
+          highElevM: hm.highElevM,
+          lowElevM: hm.lowElevM,
+          elevationDropM: hm.elevationDropM,
+          avgGradientMPerKm: hm.avgGradientMPerKm,
+          maxGradientMPerKm: hm.maxGradientMPerKm,
+          slopeBreakdown: hm.slopeBreakdown,
+          reaches: hm.reaches.map((rc) => ({
+            index: rc.index,
+            startKm: rc.startKm,
+            endKm: rc.endKm,
+            lengthKm: rc.lengthKm,
+            startElevM: rc.startElevM,
+            endElevM: rc.endElevM,
+            dropM: rc.dropM,
+            avgGradientMPerKm: rc.avgGradientMPerKm,
+            slopeBand: rc.slopeBand,
+          })),
+          nearbyFords: hm.nearbyFords.map((cp) => cp.id),
+          pathGamePos: rv.points.map(([lo, la]) => toGamePos(lo, la)),
+          note: hydro.note,
+        };
+      }),
+      marshes: marshes.map((m) => {
+        const hydro = getMarshHydrology(m);
+        const mm = computeMarshHydrologyMetrics(m, dem, voronoi, settlements, chokepoints);
+        return {
+          id: m.id,
+          name: m.name,
+          kind: m.kind,
+          basin: hydro.basin,
+          areaKm2: mm.areaKm2,
+          perimeterKm: mm.perimeterKm,
+          centerGamePos: toGamePos(m.lon, m.lat),
+          polygonGamePos: marshToPolygonRing(m).map(([lo, la]) => toGamePos(lo, la)),
+          note: hydro.note,
+        };
+      }),
       mountainRidges: mountainRidges.map((mt) => ({
         id: mt.id,
         name: mt.name,

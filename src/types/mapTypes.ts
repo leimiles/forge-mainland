@@ -142,6 +142,44 @@ export interface RouteEdge {
   note?: string;
 }
 
+export type RiverTier = 'major_barrier' | 'regional_trunk' | 'tributary' | 'canal';
+
+export type RiverCrossRule = 'ford_required' | 'fordable';
+
+export type RiverBasinId =
+  | 'yellow'
+  | 'yangtze'
+  | 'huai'
+  | 'ji'
+  | 'hai_liao'
+  | 'zhemin'
+  | 'shandong_coastal'
+  | 'canal_link';
+
+export type WaterBodyPassability = 'impassable_lake' | 'extreme_marsh';
+
+export type WaterDepthClass = 'deep_lake' | 'shallow_lake' | 'seasonal_marsh';
+
+export type WaterNavigationClass = 'large_vessel' | 'shallow_craft' | 'unnavigable';
+
+export type RiverChannelScale =
+  | 'great_river'
+  | 'major_river'
+  | 'regional_river'
+  | 'canal_channel'
+  | 'tributary_stream';
+
+export type RiverFlowRegime = 'calm' | 'moderate' | 'rapids';
+
+export type RiverReachScale =
+  | 'great_waterway'
+  | 'wide_river'
+  | 'regional_channel'
+  | 'canal_channel'
+  | 'narrow_stream';
+
+export type RiverFleetCapacity = 'large_fleet' | 'shallow_craft' | 'unnavigable';
+
 export interface LinearFeature {
   id: string;
   name: string;
@@ -152,6 +190,13 @@ export interface LinearFeature {
   widthKm: number;
   barrierStrength: number;
   points: [number, number][]; // [lon, lat]
+  riverTier?: RiverTier;
+  basin?: RiverBasinId;
+  defaultCrossRule?: RiverCrossRule;
+  channelScale?: RiverChannelScale;
+  navigationClass?: WaterNavigationClass;
+  navigable?: boolean;
+  note?: string;
 }
 
 export interface MarshZone {
@@ -163,6 +208,12 @@ export interface MarshZone {
   lon: number;
   lat: number;
   polygon: [number, number][]; // authentic closed-loop shoreline vertices [lon, lat][]
+  basin?: RiverBasinId;
+  passability?: WaterBodyPassability;
+  depthClass?: WaterDepthClass;
+  navigationClass?: WaterNavigationClass;
+  navigable?: boolean;
+  note?: string;
 }
 
 export interface HydraulicLandmark {
@@ -205,6 +256,17 @@ export interface TerritoryAdjacency {
   linkedWaterRouteId?: string;
 }
 
+export interface TerritoryDerivedMetrics {
+  cavalrySuitability: number; // 0..100 骑兵/车战适宜度
+  farmingSuitability: number; // 0..100 农耕适宜度
+  defenseRuggedness: number; // 0..100 防御崎岖度 (Riley TRI)
+  avgTriM: number; // 平均地形崎岖度 (m, Riley 1999)
+  navigableRiverKm: number; // 境内水系里程 (km，严格基于自然底图河网裁剪，独立于人工水路航道)
+  riverDensityPer1000Km2: number; // 河网密度 (km / 1000 km²)
+  coastlineKm: number; // 有效海岸线里程 (km, Crofton 无偏弧长)
+  isCoastal: boolean; // 是否临海
+}
+
 export interface TerritoryStats {
   settlementId: string;
   pixelCount: number;
@@ -218,6 +280,7 @@ export interface TerritoryStats {
     mountain: number;
     water: number;
   };
+  derivedMetrics: TerritoryDerivedMetrics;
   polygonCoords: [number, number][]; // simplified closed ring [lon, lat]
   adjacencies: TerritoryAdjacency[];
 }
@@ -234,10 +297,10 @@ export interface HDVisualDEM {
 }
 
 /**
- * Precomputed GIS geomorphology fractions per analysis cell (0..1),
+ * Precomputed GIS geomorphology & strategic suitability fractions per analysis cell,
  * derived from Hammond/USGS 9km-window local relief (<85m plain, 85-300m hill, >300m mountain),
- * authentic lake/marsh polygon areas + width-weighted river corridors,
- * and alpine wasteland exclusion (>=2800m).
+ * Riley (1999) TRI ruggedness, authentic lake/marsh polygon areas + width-weighted river corridors,
+ * Crofton-corrected HD coastline arc length, and alpine wasteland exclusion (>=2800m).
  */
 export interface DEMGeomorphology {
   habitableWeight: Float32Array;
@@ -247,6 +310,10 @@ export interface DEMGeomorphology {
   waterFrac: Float32Array;
   habitableElevAvg: Float32Array;
   habitableElevMax: Float32Array;
+  triAvg: Float32Array; // Mean Riley TRI (m) of habitable subpixels
+  cavalryAvg: Float32Array; // 0..1 cavalry/chariot suitability
+  farmingAvg: Float32Array; // 0..1 arable farming suitability
+  coastlineKm: Float32Array; // Crofton-corrected coastline length (km) contained in this cell
 }
 
 export interface DEMGrid {
@@ -280,6 +347,25 @@ export type SelectedEntity =
   | { kind: 'settlement'; id: string }
   | { kind: 'chokepoint'; id: string }
   | { kind: 'route'; id: string }
+  | { kind: 'river'; id: string }
+  | { kind: 'marsh'; id: string }
   | { kind: 'faction'; id: FactionId }
   | { kind: 'geoRegion'; id: GeoRegionId }
   | null;
+
+export interface RouteProfileProbe {
+  targetKind?: 'route' | 'river';
+  routeId: string;
+  lon: number;
+  lat: number;
+  distKm: number;
+  elevM: number;
+  cost: number;
+  level: 'water_smooth' | 'water_moderate' | 'water_hard' | 'smooth' | 'moderate' | 'hard';
+  label: string;
+  subtitle?: string;
+  colorHex?: string;
+  spanCoords?: [number, number][];
+  spanColors?: string[];
+}
+
