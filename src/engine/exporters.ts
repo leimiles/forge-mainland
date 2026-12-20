@@ -501,7 +501,9 @@ export function buildMasterGeoJSON(
         geo_region_name: GEO_REGIONS[regionId].name,
         generation_method: config.mode,
         area_km2_approx: stats?.areaKm2Approx ?? 0,
+        total_voronoi_area_km2: stats?.totalVoronoiAreaKm2 ?? stats?.areaKm2Approx ?? 0,
         avg_elevation_m: stats?.avgElevationM ?? 0,
+        max_elevation_m: stats?.maxElevationM ?? 0,
         terrain_composition: stats?.terrainComposition ?? { plain: 0, hill: 0, mountain: 0, water: 0 },
         adjacency: (stats?.adjacencies ?? []).map((adj) => ({
           neighbor_settlement_id: adj.neighborId,
@@ -595,6 +597,14 @@ export function buildMasterGeoJSON(
         voronoi_width: dem.width,
         voronoi_height: dem.height,
         source: dem.sourceLabel || 'SRTM + GMTED2010',
+      },
+      terrain_classification: {
+        standard: 'Hammond_USGS_CAS_LocalRelief_9km',
+        plain_relief_lt_m: 85,
+        hill_relief_m: [85, 300],
+        mountain_relief_gt_m: 300,
+        alpine_wasteland_excl_m: 2800,
+        area_projection: 'cosine_latitude_geodesic',
       },
       voronoi_config: config,
       factions: eraFactions,
@@ -994,9 +1004,12 @@ export function buildParadoxFormat(
     const tc = stats?.terrainComposition;
     let primaryTerrain = 'plains';
     if (tc) {
-      if (tc.mountain >= 0.35) primaryTerrain = 'mountains';
-      else if (tc.hill >= 0.35) primaryTerrain = 'hills';
-      else if (tc.water >= 0.22) primaryTerrain = 'marsh';
+      if (tc.water >= 0.14 && tc.plain >= 0.45) primaryTerrain = 'marsh';
+      else if (tc.mountain >= 0.45) primaryTerrain = 'mountains';
+      else if (tc.hill >= 0.40) primaryTerrain = 'hills';
+      else if (tc.plain >= 0.45) primaryTerrain = 'plains';
+      else if (tc.mountain >= tc.hill && tc.mountain >= tc.plain) primaryTerrain = 'mountains';
+      else if (tc.hill >= tc.plain) primaryTerrain = 'hills';
     }
     const regionId = getSettlementGeoRegionId(s);
     const [r, g, b] = s.provinceRgb;

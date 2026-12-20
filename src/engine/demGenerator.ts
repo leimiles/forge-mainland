@@ -222,6 +222,7 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
   const isMountainBarrier = new Uint8Array(total);
   const slope = new Float32Array(total);
   const hillshade = new Uint8Array(total);
+  const fallbackWaterFrac = new Float32Array(total);
 
   const landPoly = buildLandPolygon(usePaleoGeography ? PALEO_COAST_POINTS : MODERN_COAST_POINTS);
   const activeRivers = getActiveRivers(usePaleoGeography);
@@ -376,16 +377,20 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
           elevation[idx] = Math.max(5, elevation[idx] * (1 - 0.22 * valleyBlend));
           if (dDeg <= rRad) {
             isRiver[idx] = 1;
+            const isTrunk = river.id.includes('yellow') || river.id.includes('yangtze');
+            const wf = isTrunk ? 0.22 : river.barrierStrength >= 0.45 ? 0.14 : 0.09;
+            if (fallbackWaterFrac[idx] < wf) fallbackWaterFrac[idx] = wf;
             break;
           }
         }
       }
 
-      // Check ancient marshes & lakes (authentic irregular shoreline polygons)
+      // Check ancient marshes & lakes (authentic irregular shoreline polygons = 100% water/wetland)
       for (const marsh of MARSH_ZONES) {
         if (marsh.paleoOnly && !usePaleoGeography) continue;
         if (pointInPolygon(lon, lat, marsh.polygon)) {
           isRiver[idx] = 1;
+          fallbackWaterFrac[idx] = 1.0;
           elevation[idx] = Math.min(elevation[idx], 22);
           break;
         }
@@ -429,6 +434,49 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
     }
   }
 
+  // Precompute GIS local-relief geomorphology for procedural fallback DEM
+  const habitableWeight = new Float32Array(total);
+  const plainFrac = new Float32Array(total);
+  const hillFrac = new Float32Array(total);
+  const mountainFrac = new Float32Array(total);
+  const waterFrac = new Float32Array(total);
+  const habitableElevAvg = new Float32Array(total);
+  const habitableElevMax = new Float32Array(total);
+
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - 1);
+    const y1 = Math.min(height - 1, y + 1);
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (!isLand[idx]) continue;
+      const e = elevation[idx];
+      if (e >= 2800) continue;
+      let mn = e;
+      let mx = e;
+      const x0 = Math.max(0, x - 1);
+      const x1 = Math.min(width - 1, x + 1);
+      for (let ky = y0; ky <= y1; ky++) {
+        for (let kx = x0; kx <= x1; kx++) {
+          const kIdx = ky * width + kx;
+          if (!isLand[kIdx]) continue;
+          const ke = elevation[kIdx];
+          if (ke < mn) mn = ke;
+          if (ke > mx) mx = ke;
+        }
+      }
+      const relief = Math.max(0, mx - mn);
+      const wf = fallbackWaterFrac[idx];
+      const lf = 1 - wf;
+      habitableWeight[idx] = 1;
+      waterFrac[idx] = wf;
+      if (relief > 300) mountainFrac[idx] = lf;
+      else if (relief >= 85) hillFrac[idx] = lf;
+      else plainFrac[idx] = lf;
+      habitableElevAvg[idx] = e;
+      habitableElevMax[idx] = e;
+    }
+  }
+
   return {
     width,
     height,
@@ -439,6 +487,15 @@ export function generateChinaDEM(usePaleoGeography: boolean): DEMGrid {
     isMountainBarrier,
     slope,
     hillshade,
+    geomorphology: {
+      habitableWeight,
+      plainFrac,
+      hillFrac,
+      mountainFrac,
+      waterFrac,
+      habitableElevAvg,
+      habitableElevMax,
+    },
   };
 }
 
@@ -732,9 +789,11 @@ export function buildDEMFromRaster(
     [110.72, 30.95, 0.24], // 捍关 / 长江三峡
   ];
 
-  // 2b. Compute crisp 720x564 HD mountain barriers & river/marsh corridors for HD cost heatmap & exact road sampling
+  // 2b. Compute crisp 720x564 HD mountain barriers, GIS local-relief landform classes & river/marsh water fractions
   const hdIsRiver = new Uint8Array(hdTotal);
   const hdMountainBarrier = new Uint8Array(hdTotal);
+  const hdLandClass = new Uint8Array(hdTotal); // 0=plain (<85m), 1=hill (85-300m), 2=mountain (>300m) — Hammond/USGS 9km window
+  const hdWaterFrac = new Float32Array(hdTotal); // 0..1 water/wetland area fraction per HD pixel
 
   for (let y = 0; y < hdH; y++) {
     const lat = bounds.latMax - (y / (hdH - 1)) * (bounds.latMax - bounds.latMin);
@@ -749,6 +808,8 @@ export function buildDEMFromRaster(
       const eC = hdElevation[idx];
       let minE = eC;
       let maxE = eC;
+      let minE3 = eC;
+      let maxE3 = eC;
       const eL = hdElevation[y * hdW + xm];
       const eR = hdElevation[y * hdW + xp];
       const eU = hdElevation[ym * hdW + x];
@@ -757,6 +818,22 @@ export function buildDEMFromRaster(
       if (eR < minE) minE = eR; if (eR > maxE) maxE = eR;
       if (eU < minE) minE = eU; if (eU > maxE) maxE = eU;
       if (eD < minE) minE = eD; if (eD > maxE) maxE = eD;
+
+      // Full 3x3 land-only neighborhood (~8.3km x 9.7km) for Hammond/USGS standard local relief
+      for (let ky = ym; ky <= yp; ky++) {
+        const kRow = ky * hdW;
+        for (let kx = xm; kx <= xp; kx++) {
+          const kIdx = kRow + kx;
+          if (!hdIsLand[kIdx]) continue;
+          const ke = hdElevation[kIdx];
+          if (ke < minE3) minE3 = ke;
+          if (ke > maxE3) maxE3 = ke;
+        }
+      }
+      const relief3x3 = Math.max(0, maxE3 - minE3);
+      if (relief3x3 > 300) hdLandClass[idx] = 2;
+      else if (relief3x3 >= 85) hdLandClass[idx] = 1;
+      else hdLandClass[idx] = 0;
 
       const localRelief = Math.max(0, maxE - minE);
       const reliefBarrier = Math.max(0, Math.min(1, (localRelief - 170) / 620));
@@ -790,6 +867,7 @@ export function buildDEMFromRaster(
     if (river.barrierStrength < 0.3) continue;
     const isTrunk = river.id.includes('yellow') || river.id.includes('yangtze');
     const radiusPx = isTrunk ? 1.85 : river.barrierStrength >= 0.45 ? 1.25 : 0.95;
+    const riverWaterFrac = isTrunk ? 0.38 : river.barrierStrength >= 0.45 ? 0.24 : 0.16;
     const rCeil = Math.ceil(radiusPx);
     const pts = river.points;
     for (let s = 0; s < pts.length - 1; s++) {
@@ -800,6 +878,13 @@ export function buildDEMFromRaster(
         const t = k / steps;
         const cx = x0 + (x1 - x0) * t;
         const cy = y0 + (y1 - y0) * t;
+        // Stamp real width-weighted water fraction onto 1-px HD river centerline (~3km pixel)
+        const cpx = Math.max(0, Math.min(hdW - 1, Math.round(cx)));
+        const cpy = Math.max(0, Math.min(hdH - 1, Math.round(cy)));
+        const cIdx = cpy * hdW + cpx;
+        if (hdIsLand[cIdx] && hdWaterFrac[cIdx] < riverWaterFrac) {
+          hdWaterFrac[cIdx] = riverWaterFrac;
+        }
         const ix0 = Math.max(0, Math.floor(cx - rCeil));
         const ix1 = Math.min(hdW - 1, Math.ceil(cx + rCeil));
         const iy0 = Math.max(0, Math.floor(cy - rCeil));
@@ -820,7 +905,7 @@ export function buildDEMFromRaster(
     }
   }
 
-  // Fast bbox-culled stamp of ancient lakes & marshes (authentic shoreline polygons) onto HD mask
+  // Fast bbox-culled stamp of ancient lakes & marshes (authentic shoreline polygons = 100% water/wetland)
   const activeMarshes = MARSH_ZONES.filter((m) => !m.paleoOnly || usePaleoGeography).map((m) => ({
     marsh: m,
     bbox: getPolygonBBox(m.polygon),
@@ -842,7 +927,10 @@ export function buildDEMFromRaster(
         if (lon < minLon || lon > maxLon) continue;
         if (pointInPolygon(lon, lat, marsh.polygon)) {
           const hIdx = py * hdW + px;
-          if (hdIsLand[hIdx]) hdIsRiver[hIdx] = 1;
+          if (hdIsLand[hIdx]) {
+            hdIsRiver[hIdx] = 1;
+            hdWaterFrac[hIdx] = 1.0;
+          }
         }
       }
     }
@@ -859,6 +947,15 @@ export function buildDEMFromRaster(
   const isMountainBarrier = new Uint8Array(total);
   const slope = new Float32Array(total);
   const hillshade = new Uint8Array(total);
+
+  // Pre-aggregated HD geomorphology fractions per analysis cell (zero runtime overhead during Voronoi drag)
+  const habitableWeight = new Float32Array(total);
+  const plainFrac = new Float32Array(total);
+  const hillFrac = new Float32Array(total);
+  const mountainFrac = new Float32Array(total);
+  const waterFrac = new Float32Array(total);
+  const habitableElevAvg = new Float32Array(total);
+  const habitableElevMax = new Float32Array(total);
 
   for (let y = 0; y < height; y++) {
     const sy0 = Math.floor((y / height) * hdH);
@@ -877,11 +974,19 @@ export function buildDEMFromRaster(
       let maxSlope = 0;
       let shadeSum = 0;
 
+      // Subpixel GIS geomorphology accumulators (excluding alpine wasteland >= 2800m)
+      let habPx = 0;
+      let habElevSum = 0;
+      let habElevMax = 0;
+      let pAcc = 0;
+      let hAcc = 0;
+      let mAcc = 0;
+      let wAcc = 0;
+
       for (let sy = sy0; sy < sy1; sy++) {
         for (let sx = sx0; sx < sx1; sx++) {
           const hIdx = sy * hdW + sx;
           countPx++;
-          if (hdIsLand[hIdx]) landPx++;
           const e = hdElevation[hIdx];
           elevSum += e;
           if (e < minElev) minElev = e;
@@ -889,6 +994,23 @@ export function buildDEMFromRaster(
           slopeSum += hdSlope[hIdx];
           if (hdSlope[hIdx] > maxSlope) maxSlope = hdSlope[hIdx];
           shadeSum += hdHillshade[hIdx];
+
+          if (hdIsLand[hIdx]) {
+            landPx++;
+            if (e < 2800) {
+              habPx++;
+              const clampedE = Math.max(1, e);
+              habElevSum += clampedE;
+              if (clampedE > habElevMax) habElevMax = clampedE;
+              const wf = hdWaterFrac[hIdx];
+              const lf = 1 - wf;
+              wAcc += wf;
+              const cls = hdLandClass[hIdx];
+              if (cls === 0) pAcc += lf;
+              else if (cls === 1) hAcc += lf;
+              else mAcc += lf;
+            }
+          }
         }
       }
 
@@ -901,6 +1023,16 @@ export function buildDEMFromRaster(
       elevation[idx] = land ? Math.max(1, avgElev) : Math.min(-5, avgElev);
       slope[idx] = blendedSlope;
       hillshade[idx] = Math.round(shadeSum / Math.max(1, countPx));
+
+      if (land && habPx > 0) {
+        habitableWeight[idx] = habPx / Math.max(1, landPx);
+        plainFrac[idx] = pAcc / habPx;
+        hillFrac[idx] = hAcc / habPx;
+        mountainFrac[idx] = mAcc / habPx;
+        waterFrac[idx] = wAcc / habPx;
+        habitableElevAvg[idx] = habElevSum / habPx;
+        habitableElevMax[idx] = habElevMax;
+      }
 
       if (!land) continue;
 
@@ -962,6 +1094,15 @@ export function buildDEMFromRaster(
     hillshade,
     isRealSatellite: true,
     sourceLabel: raw.sourceLabel,
+    geomorphology: {
+      habitableWeight,
+      plainFrac,
+      hillFrac,
+      mountainFrac,
+      waterFrac,
+      habitableElevAvg,
+      habitableElevMax,
+    },
     hdVisual: {
       width: hdW,
       height: hdH,

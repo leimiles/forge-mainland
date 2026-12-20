@@ -1093,11 +1093,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {/* DEM Derived Territory Composition */}
         {stats && (
           <div className="border-t border-[#202B3A] pt-4 text-xs">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-1">
               <span className="font-medium text-[#94A3B8]">DEM 辖区地貌统计</span>
               <span className="font-mono text-[#CBD5E1] tabular-nums">
                 约 {stats.areaKm2Approx.toLocaleString()} km²
               </span>
+            </div>
+            <div className="text-[10px] text-[#64748B] mb-2">
+              9km 局部起伏度口径（平原 &lt;85m · 丘陵 85–300m · 山地 &gt;300m）
             </div>
             <div className="w-full h-2 rounded overflow-hidden flex bg-[#0B1117]">
               <div
@@ -1118,7 +1121,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <div
                 style={{ width: `${stats.terrainComposition.water * 100}%` }}
                 className="bg-[#3B82A8]"
-                title="水网"
+                title="水泽"
               />
             </div>
             <div className="grid grid-cols-2 gap-x-3 gap-y-1 mt-2 text-[11px] font-mono tabular-nums text-[#8B9BB0]">
@@ -1128,7 +1131,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <span>水泽 {Math.round(stats.terrainComposition.water * 100)}%</span>
             </div>
             <div className="mt-2 text-[11px] text-[#64748B] font-mono tabular-nums">
-              均高 {stats.avgElevationM}m · 最高 {stats.maxElevationM}m · 多边形顶点{' '}
+              均海拔 {stats.avgElevationM}m · 最高海拔 {stats.maxElevationM}m · 顶点{' '}
               {stats.polygonCoords.length}
             </div>
           </div>

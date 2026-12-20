@@ -208,7 +208,8 @@ export interface TerritoryAdjacency {
 export interface TerritoryStats {
   settlementId: string;
   pixelCount: number;
-  areaKm2Approx: number;
+  areaKm2Approx: number; // Effective habitable territory area (km², cosine-latitude geodesic)
+  totalVoronoiAreaKm2?: number; // Full raw Voronoi polygon area before alpine-wasteland & admin-reach trimming
   avgElevationM: number;
   maxElevationM: number;
   terrainComposition: {
@@ -232,6 +233,22 @@ export interface HDVisualDEM {
   isMountainBarrier: Uint8Array;
 }
 
+/**
+ * Precomputed GIS geomorphology fractions per analysis cell (0..1),
+ * derived from Hammond/USGS 9km-window local relief (<85m plain, 85-300m hill, >300m mountain),
+ * authentic lake/marsh polygon areas + width-weighted river corridors,
+ * and alpine wasteland exclusion (>=2800m).
+ */
+export interface DEMGeomorphology {
+  habitableWeight: Float32Array;
+  plainFrac: Float32Array;
+  hillFrac: Float32Array;
+  mountainFrac: Float32Array;
+  waterFrac: Float32Array;
+  habitableElevAvg: Float32Array;
+  habitableElevMax: Float32Array;
+}
+
 export interface DEMGrid {
   width: number;
   height: number;
@@ -245,6 +262,7 @@ export interface DEMGrid {
   isRealSatellite?: boolean;
   sourceLabel?: string;
   hdVisual?: HDVisualDEM;
+  geomorphology?: DEMGeomorphology;
 }
 
 export interface VoronoiResult {

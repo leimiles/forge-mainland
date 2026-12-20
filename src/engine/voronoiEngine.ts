@@ -1435,14 +1435,35 @@ export function computeVoronoiTerritories(
     }
   }
 
-  // 2. Compute border mask, terrain composition stats, and auto-detected border adjacencies
-  const pixelCounts = new Int32Array(settlements.length);
-  const elevSums = new Float64Array(settlements.length);
-  const elevMaxs = new Float32Array(settlements.length);
-  const plainCounts = new Int32Array(settlements.length);
-  const hillCounts = new Int32Array(settlements.length);
-  const mountainCounts = new Int32Array(settlements.length);
-  const waterCounts = new Int32Array(settlements.length);
+  // 2. Compute border mask, GIS-standard territory geomorphology stats, and auto-detected border adjacencies
+  // Cosine-latitude geodesic km² per grid pixel row (removes ~21% north-south distortion across 25.5°N–42°N)
+  const dLonDeg = dem.bounds.lonMax - dem.bounds.lonMin;
+  const dLatDeg = dem.bounds.latMax - dem.bounds.latMin;
+  const kmPerPxY = (dLatDeg * 110.574) / height;
+  const rowKm2 = new Float64Array(height);
+  for (let y = 0; y < height; y++) {
+    const latDeg = dem.bounds.latMax - ((y + 0.5) / height) * dLatDeg;
+    const kmPerPxX = (dLonDeg * 111.32 * Math.cos((latDeg * Math.PI) / 180)) / width;
+    rowKm2[y] = kmPerPxX * kmPerPxY;
+  }
+
+  // Paradox/SLG-style effective administrative reach cap (prevents edge cities from absorbing remote alpine/steppe wilderness)
+  const effectiveCostCap = config.mode === 'euclidean' ? 24 : 32;
+  const geo = dem.geomorphology;
+
+  const rawPixelCounts = new Int32Array(settlements.length);
+  const rawAreaKm2 = new Float64Array(settlements.length);
+  const rawElevSums = new Float64Array(settlements.length);
+  const rawElevMaxs = new Float32Array(settlements.length);
+
+  // Area-weighted accumulators over effective habitable territory (elevation < 2800m & within admin reach)
+  const effAreaKm2 = new Float64Array(settlements.length);
+  const effElevAreaSum = new Float64Array(settlements.length);
+  const effElevMaxs = new Float32Array(settlements.length);
+  const effPlainArea = new Float64Array(settlements.length);
+  const effHillArea = new Float64Array(settlements.length);
+  const effMountainArea = new Float64Array(settlements.length);
+  const effWaterArea = new Float64Array(settlements.length);
 
   // Pair adjacency accumulators: key = "minIdx_maxIdx"
   const pairStats = new Map<
@@ -1451,24 +1472,44 @@ export function computeVoronoiTerritories(
   >();
 
   for (let y = 0; y < height; y++) {
+    const cellKm2 = rowKm2[y];
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
       const o = ownerIndex[idx];
       if (o < 0) continue;
 
-      pixelCounts[o]++;
+      rawPixelCounts[o]++;
+      rawAreaKm2[o] += cellKm2;
       const elev = elevation[idx];
-      elevSums[o] += elev;
-      if (elev > elevMaxs[o]) elevMaxs[o] = elev;
+      rawElevSums[o] += elev * cellKm2;
+      if (elev > rawElevMaxs[o]) rawElevMaxs[o] = elev;
 
-      if (isRiver[idx]) {
-        waterCounts[o]++;
-      } else if (elev > 1050 || isMountainBarrier[idx] > 110) {
-        mountainCounts[o]++;
-      } else if (elev > 380 || slope[idx] > 0.24) {
-        hillCounts[o]++;
-      } else {
-        plainCounts[o]++;
+      // Accumulate effective habitable territory geomorphology (Hammond/USGS 9km local relief + real marsh/river area)
+      if (distanceCost[idx] <= effectiveCostCap) {
+        if (geo) {
+          const hw = geo.habitableWeight[idx];
+          if (hw > 0) {
+            const wArea = cellKm2 * hw;
+            effAreaKm2[o] += wArea;
+            effElevAreaSum[o] += geo.habitableElevAvg[idx] * wArea;
+            if (geo.habitableElevMax[idx] > effElevMaxs[o]) {
+              effElevMaxs[o] = geo.habitableElevMax[idx];
+            }
+            effPlainArea[o] += geo.plainFrac[idx] * wArea;
+            effHillArea[o] += geo.hillFrac[idx] * wArea;
+            effMountainArea[o] += geo.mountainFrac[idx] * wArea;
+            effWaterArea[o] += geo.waterFrac[idx] * wArea;
+          }
+        } else if (elev < 2800) {
+          effAreaKm2[o] += cellKm2;
+          effElevAreaSum[o] += elev * cellKm2;
+          if (elev > effElevMaxs[o]) effElevMaxs[o] = elev;
+          if (isRiver[idx]) effWaterArea[o] += cellKm2 * 0.25;
+          const lf = isRiver[idx] ? 0.75 : 1.0;
+          if (isMountainBarrier[idx] > 110) effMountainArea[o] += cellKm2 * lf;
+          else if (slope[idx] > 0.16) effHillArea[o] += cellKm2 * lf;
+          else effPlainArea[o] += cellKm2 * lf;
+        }
       }
 
       // Check 4-neighbors for territory border & pair adjacency
@@ -1514,11 +1555,6 @@ export function computeVoronoiTerritories(
     targetMap.set(`${r.to}|${r.from}`, r.id);
   }
 
-  // Approximate km² per grid pixel at 34°N
-  const kmPerPxX = ((dem.bounds.lonMax - dem.bounds.lonMin) * 92) / width;
-  const kmPerPxY = ((dem.bounds.latMax - dem.bounds.latMin) * 111) / height;
-  const km2PerPx = kmPerPxX * kmPerPxY;
-
   const adjByIdx: TerritoryAdjacency[][] = settlements.map(() => []);
   for (const rec of pairStats.values()) {
     if (rec.len < 2) continue;
@@ -1551,23 +1587,48 @@ export function computeVoronoiTerritories(
     });
   }
 
+  // Largest-remainder rounding to 2 decimals so plain + hill + mountain + water always sums cleanly to 1.00
+  const normalizeFourWay = (p: number, h: number, m: number, w: number) => {
+    const totalW = p + h + m + w;
+    if (totalW <= 0) return { plain: 0, hill: 0, mountain: 1, water: 0 };
+    const raw = [(p / totalW) * 100, (h / totalW) * 100, (m / totalW) * 100, (w / totalW) * 100];
+    const floors = raw.map((v) => Math.floor(v));
+    let rem = 100 - floors.reduce((a, b) => a + b, 0);
+    const order = raw
+      .map((v, idx) => ({ idx, frac: v - floors[idx] }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let k = 0; k < rem && k < order.length; k++) {
+      floors[order[k].idx]++;
+    }
+    return {
+      plain: Number((floors[0] / 100).toFixed(2)),
+      hill: Number((floors[1] / 100).toFixed(2)),
+      mountain: Number((floors[2] / 100).toFixed(2)),
+      water: Number((floors[3] / 100).toFixed(2)),
+    };
+  };
+
   const statsById: Record<string, TerritoryStats> = {};
   for (let i = 0; i < settlements.length; i++) {
     const s = settlements[i];
-    const px = Math.max(1, pixelCounts[i]);
+    const hasEff = effAreaKm2[i] > 1;
+    const areaKm2 = hasEff ? effAreaKm2[i] : rawAreaKm2[i];
+    const avgElev = hasEff
+      ? Math.round(effElevAreaSum[i] / effAreaKm2[i])
+      : Math.round(rawElevSums[i] / Math.max(1, rawAreaKm2[i]));
+    const maxElev = hasEff ? Math.round(effElevMaxs[i]) : Math.round(rawElevMaxs[i]);
+    const terrainComposition = hasEff
+      ? normalizeFourWay(effPlainArea[i], effHillArea[i], effMountainArea[i], effWaterArea[i])
+      : { plain: 0, hill: 0, mountain: 1, water: 0 };
     const polygonCoords = traceTerritoryPolygon(ownerIndex, i, width, height, dem);
     statsById[s.id] = {
       settlementId: s.id,
-      pixelCount: pixelCounts[i],
-      areaKm2Approx: Math.round(pixelCounts[i] * km2PerPx),
-      avgElevationM: Math.round(elevSums[i] / px),
-      maxElevationM: Math.round(elevMaxs[i]),
-      terrainComposition: {
-        plain: Number((plainCounts[i] / px).toFixed(2)),
-        hill: Number((hillCounts[i] / px).toFixed(2)),
-        mountain: Number((mountainCounts[i] / px).toFixed(2)),
-        water: Number((waterCounts[i] / px).toFixed(2)),
-      },
+      pixelCount: Math.max(1, Math.round(areaKm2)), // Effective area weight for faction/region aggregates
+      areaKm2Approx: Math.round(areaKm2),
+      totalVoronoiAreaKm2: Math.round(rawAreaKm2[i]),
+      avgElevationM: avgElev,
+      maxElevationM: maxElev,
+      terrainComposition,
       polygonCoords,
       adjacencies: adjByIdx[i].sort((a, b) => b.borderLengthPx - a.borderLengthPx),
     };
