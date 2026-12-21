@@ -37,6 +37,7 @@ import {
   VoronoiResult,
 } from '../types/mapTypes';
 import { gridToLonLat, sampleElevationAt } from './demGenerator';
+import { build3DRasterManifestEntries } from './terrain3dExporters';
 import {
   computeAllRoutePaths,
   computeMarshHydrologyMetrics,
@@ -1599,15 +1600,21 @@ export function buildGeoRegionRasterManifest(
   const eraFactions = buildEraFactionAggregates(settlements, voronoi, era);
 
   return {
-    schema: 'jiuzhou_geo_regions_and_rasters_v1',
+    schema: 'jiuzhou_geo_regions_and_rasters_v2',
     era_id: era,
     era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
     era_summary: ERA_METADATA[era].summary,
     data_sources_and_methodology: HISTORICAL_AND_GEO_SOURCES,
     bounds: CHINA_BOUNDS,
     crs: 'EPSG:4326',
+    blender_3d_convention: {
+      target_dcc: 'Blender (OpenGL +Y Up)',
+      color_space_hint: '16-bit 高度图、法线图、坡度图、水体掩膜、材质权重图与流向图在 Blender Image Texture 中均应设为 Non-Color',
+      heightmap_carving: 'pure_unmodified_srtm_elevation (未预下挖河床，建议结合 water_mask 在着色器或几何节点中灵活控制河床深度)',
+    },
     voronoi_config: config,
     raster_assets: {
+      ...build3DRasterManifestEntries(hdW, hdH, era),
       cost_heatmap_visual: {
         filename: `cost_heatmap_visual_${hdW}x${hdH}.png`,
         width: hdW,
@@ -1638,7 +1645,7 @@ export function buildGeoRegionRasterManifest(
         filename: `dem_heightmap_${hdW}x${hdH}.png`,
         width: hdW,
         height: hdH,
-        description: '当前校准使用的 DEM 卫星/自定义海拔灰度图，可直接导入引擎 Terrain / Landscape。',
+        description: '8-bit 兼容预览海拔灰度图（3D 建模请优先使用 dem_heightmap_16bit PNG 或 .r16）。',
         encoding: {
           ocean_value: 0,
           land_range_px: [1, 255],

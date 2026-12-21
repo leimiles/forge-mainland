@@ -16,6 +16,17 @@ import {
   triggerFileDownload,
 } from '../engine/exporters';
 import {
+  encodeHeightmap16Png,
+  encodeHeightmapR16,
+  renderBiomeSplatmapDataUrl,
+  renderHeightmap16PreviewDataUrl,
+  renderNormalMapOpenGLDataUrl,
+  renderRiverFlowmapOpenGLDataUrl,
+  renderSlopeMapDataUrl,
+  renderWaterMaskDataUrl,
+  triggerBinaryDownload,
+} from '../engine/terrain3dExporters';
+import {
   Chokepoint,
   DEMGrid,
   EraId,
@@ -128,14 +139,30 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
 
   const rasterPreviews = useMemo(() => {
     if (activeFormat !== 'raster_regions') {
-      return { costHeatmap: '', costRaw: '', demHeight: '' };
+      return {
+        height16: '',
+        waterMask: '',
+        biomeSplat: '',
+        normalOpenGL: '',
+        slopeMap: '',
+        flowmapOpenGL: '',
+        costHeatmap: '',
+        costRaw: '',
+        demHeight: '',
+      };
     }
     return {
+      height16: renderHeightmap16PreviewDataUrl(dem),
+      waterMask: renderWaterMaskDataUrl(dem, config, era),
+      biomeSplat: renderBiomeSplatmapDataUrl(dem),
+      normalOpenGL: renderNormalMapOpenGLDataUrl(dem),
+      slopeMap: renderSlopeMapDataUrl(dem),
+      flowmapOpenGL: renderRiverFlowmapOpenGLDataUrl(dem, config, era),
       costHeatmap: renderCostHeatmapDataUrl(dem, config),
       costRaw: renderCostFieldGrayscaleDataUrl(dem, config),
       demHeight: renderDemHeightmapDataUrl(dem),
     };
-  }, [activeFormat, dem, config]);
+  }, [activeFormat, dem, config, era]);
 
   const displayedText = useMemo(() => {
     if (activeFormat === 'geojson' && masterGeoJSON) {
@@ -238,9 +265,9 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
     },
     {
       key: 'raster_regions',
-      title: '地理区块与高清栅格包',
-      subtitle: `导出 ${hdWidth}×${hdHeight} 通行代价热图（含湖泽阻断）、引擎阻力灰度图、DEM 海拔图，以及势力与 12 大地理区块清单`,
-      filename: 'manifest.json + 3×PNG',
+      title: '3D 建模资产与高清栅格包',
+      subtitle: `导出 ${hdWidth}×${hdHeight} Blender 3D 资产（16-bit 高度图/水体掩膜/材质权重/法线/坡度/流向图）及通行阻力热图与大区清单`,
+      filename: 'manifest.json + 3D 资产包 (9项)',
     },
     {
       key: 'engine',
@@ -463,60 +490,198 @@ export const SchemaView: React.FC<SchemaViewProps> = ({
           </div>
         )}
 
-        {/* HD Raster Exports Preview Strip */}
+        {/* Blender 3D Terrain Asset Pack + Strategic Analysis Rasters */}
         {activeFormat === 'raster_regions' && (
-          <div className="px-5 py-4 bg-[#0D141C] border-b border-[#202B3A] grid grid-cols-3 gap-4 shrink-0">
-            {[
-              {
-                title: '高清通行代价热图',
-                meta: `${hdWidth}×${hdHeight} · 绿/黄/红可视化 + 山影水系`,
-                filename: `cost_heatmap_visual_${hdWidth}x${hdHeight}.png`,
-                url: rasterPreviews.costHeatmap,
-              },
-              {
-                title: '引擎阻力灰度图',
-                meta: `${hdWidth}×${hdHeight} · 线性 1.0–8.0 通行阻力`,
-                filename: `cost_field_raw_${hdWidth}x${hdHeight}.png`,
-                url: rasterPreviews.costRaw,
-              },
-              {
-                title: '当前 DEM 海拔图',
-                meta: `${hdWidth}×${hdHeight} · 线性 0–4500m 卫星/自定义高度`,
-                filename: `dem_heightmap_${hdWidth}x${hdHeight}.png`,
-                url: rasterPreviews.demHeight,
-              },
-            ].map((item) => (
-              <div
-                key={item.filename}
-                className="flex items-center gap-3 p-3 rounded-md bg-[#111822] border border-[#243040] min-w-0"
-              >
-                {item.url ? (
-                  <img
-                    src={item.url}
-                    alt={item.title}
-                    className="w-[104px] h-[82px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16] object-cover"
-                  />
-                ) : (
-                  <div className="w-[104px] h-[82px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16]" />
-                )}
-                <div className="flex flex-col gap-1.5 min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-[#E6EDF3] truncate">{item.title}</div>
-                  <div className="text-[11px] text-[#8B9BB0] tabular-nums leading-snug">
-                    {item.meta}
-                  </div>
-                  <div className="pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => triggerDataUrlDownload(item.filename, item.url)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <Upload className="w-3 h-3" />
-                      <span>导出 PNG</span>
-                    </button>
+          <div className="px-5 py-4 bg-[#0D141C] border-b border-[#202B3A] space-y-4 max-h-[50vh] overflow-y-auto shrink-0">
+            {/* Group 1: Blender 3D Modeling Asset Pack (OpenGL +Y) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#F5D38E]">
+                  Blender 3D 建模资产包（OpenGL +Y 朝上 · Non-Color · 纯净真实海拔）
+                </div>
+                <span className="text-[11px] font-mono text-[#64748B]">
+                  {hdWidth}×{hdHeight} · EPSG:4326 (100°E–126°E, 25°N–43°N)
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                {/* 1. True 16-bit Heightmap (PNG + .r16) */}
+                <div className="flex items-center gap-3 p-3 rounded-md bg-[#111822] border border-[#D99B26]/40 min-w-0">
+                  {rasterPreviews.height16 ? (
+                    <img
+                      src={rasterPreviews.height16}
+                      alt="16-bit 高精度高度图"
+                      className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16] object-cover"
+                    />
+                  ) : (
+                    <div className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16]" />
+                  )}
+                  <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#E6EDF3] truncate">
+                      16-bit 高精度高度图
+                    </div>
+                    <div className="text-[11px] text-[#8B9BB0] leading-snug">
+                      纯净 SRTM · 0–6000m (65536 级无台阶，未下挖河床)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerBinaryDownload(
+                            `dem_heightmap_16bit_${hdWidth}x${hdHeight}.png`,
+                            encodeHeightmap16Png(dem),
+                            'image/png'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-[#D99B26] hover:bg-[#E5A93B] text-[#0B1117] rounded transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>16-bit PNG</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerBinaryDownload(
+                            `dem_heightmap_16bit_${hdWidth}x${hdHeight}.r16`,
+                            encodeHeightmapR16(dem),
+                            'application/octet-stream'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>.r16</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
+
+                {[
+                  {
+                    title: '水体与海陆掩膜',
+                    meta: 'R海洋 · G古湖(255)/古沼(140) · B当前时期河网',
+                    filename: `water_mask_${era}_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.waterMask,
+                  },
+                  {
+                    title: '地表材质权重图 (Splatmap)',
+                    meta: 'R平原 · G丘陵黄土 · B山地裸岩 · 1-RGB高寒雪线',
+                    filename: `biome_splatmap_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.biomeSplat,
+                  },
+                  {
+                    title: '切线空间法线图 (Normal)',
+                    meta: 'Blender OpenGL (+Y 朝北) · 3×3 Sobel 真实大地间距',
+                    filename: `normal_map_opengl_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.normalOpenGL,
+                  },
+                  {
+                    title: '真实坡度图 (Slope)',
+                    meta: '线性 0°–25° 灰度 · 驱动陡崖岩石与缓坡植被混合',
+                    filename: `slope_map_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.slopeMap,
+                  },
+                  {
+                    title: '河流流向图 (Flowmap)',
+                    meta: 'R东向 · G北向(+Y) · B坡降流速 · 顺流方向羽化',
+                    filename: `river_flowmap_opengl_${era}_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.flowmapOpenGL,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.filename}
+                    className="flex items-center gap-3 p-3 rounded-md bg-[#111822] border border-[#243040] min-w-0"
+                  >
+                    {item.url ? (
+                      <img
+                        src={item.url}
+                        alt={item.title}
+                        className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16] object-cover"
+                      />
+                    ) : (
+                      <div className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16]" />
+                    )}
+                    <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#E6EDF3] truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-[#8B9BB0] leading-snug">{item.meta}</div>
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => triggerDataUrlDownload(item.filename, item.url)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>导出 PNG</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
+
+            {/* Group 2: Strategic Traffic & Legacy 8-bit Rasters */}
+            <div className="space-y-2.5 border-t border-[#1E293B] pt-3">
+              <div className="text-xs font-medium text-[#94A3B8]">
+                战略通行阻力与 8-bit 兼容栅格
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                {[
+                  {
+                    title: '高清通行代价热图',
+                    meta: `${hdWidth}×${hdHeight} · 绿/黄/红可视化 + 山影水系`,
+                    filename: `cost_heatmap_visual_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.costHeatmap,
+                  },
+                  {
+                    title: '引擎阻力灰度图',
+                    meta: `${hdWidth}×${hdHeight} · 线性 1.0–8.0 通行阻力`,
+                    filename: `cost_field_raw_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.costRaw,
+                  },
+                  {
+                    title: '8-bit DEM 兼容预览图',
+                    meta: `${hdWidth}×${hdHeight} · 线性 0–4500m 8-bit 灰度`,
+                    filename: `dem_heightmap_${hdWidth}x${hdHeight}.png`,
+                    url: rasterPreviews.demHeight,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.filename}
+                    className="flex items-center gap-3 p-3 rounded-md bg-[#111822] border border-[#243040] min-w-0"
+                  >
+                    {item.url ? (
+                      <img
+                        src={item.url}
+                        alt={item.title}
+                        className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16] object-cover"
+                      />
+                    ) : (
+                      <div className="w-[92px] h-[72px] shrink-0 rounded border border-[#2C3A4D] bg-[#090F16]" />
+                    )}
+                    <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#E6EDF3] truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-[#8B9BB0] tabular-nums leading-snug">
+                        {item.meta}
+                      </div>
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => triggerDataUrlDownload(item.filename, item.url)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#182230] hover:bg-[#223145] border border-[#2A384A] rounded text-[#E6EDF3] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>导出 PNG</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
