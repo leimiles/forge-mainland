@@ -24,7 +24,6 @@ import {
   hitTestVectorSceneCandidates,
   lonLatToWorld,
   MAX_ZOOM,
-  snapScreenToVisibleWaterway,
   VectorRouteRenderItem,
   VectorSceneState,
   WORLD_H,
@@ -34,11 +33,10 @@ import {
 import {
   costToRouteHex,
   evaluateNearestRiverFordSuitability,
-  FORD_REQUIRED_WIDTH_M,
   getCachedRiverFordProfile,
   getCostDifficultyLabel,
   getFordSuitabilityLabel,
-  projectPointToWaterways,
+  isFordSuitabilityBlocked,
   sampleHDTraversalCostAt,
   WATERWAY_HEX,
 } from '../engine/voronoiEngine';
@@ -247,6 +245,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     blockedReason?: string;
     widthM?: number;
     riverName?: string;
+    isOptionalFord?: boolean;
   } | null>(null);
   const frameRafRef = useRef<number | null>(null);
   const pendingWheelRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
@@ -842,19 +841,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (toolMode !== 'add_chokepoint') return null;
     const rivers = getActiveRivers(config.usePaleoGeography, era);
     const suitable: [number, number][][] = [];
+    const optional: [number, number][][] = [];
     const unsuitable: [number, number][][] = [];
     for (const rv of rivers) {
       if (rv.points.length < 2) continue;
       const prof = getCachedRiverFordProfile(rv, dem, config.usePaleoGeography);
-      if (prof.maxWidthM < FORD_REQUIRED_WIDTH_M) continue;
       for (const run of prof.suitableRuns) {
         if (run.length >= 2) suitable.push(run.map(([lo, la]) => lonLatToWorld(lo, la)));
+      }
+      for (const run of prof.optionalRuns) {
+        if (run.length >= 2) optional.push(run.map(([lo, la]) => lonLatToWorld(lo, la)));
       }
       for (const u of prof.unsuitableWideRuns) {
         if (u.coords.length >= 2) unsuitable.push(u.coords.map(([lo, la]) => lonLatToWorld(lo, la)));
       }
     }
-    return { suitable, unsuitable };
+    return { suitable, optional, unsuitable };
   }, [toolMode, dem, config.usePaleoGeography, era]);
 
   const scenePropsRef = useRef({
@@ -1291,28 +1293,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         if (toolMode === 'add_settlement') {
           onAddSettlement(lon, lat);
         } else {
-          const scene = buildVectorSceneState();
           const pxPerKm = (cameraRef.current.baseScale * cameraRef.current.zoom) / 2.2;
-          const snapDistKm = Math.max(12, Math.min(26, 16 / Math.max(0.4, pxPerKm)));
+          const snapDistKm = Math.max(8, Math.min(24, 15 / Math.max(0.4, pxPerKm)));
           const riverEval = evaluateNearestRiverFordSuitability(
             lon,
             lat,
             dem,
             config.usePaleoGeography,
-            snapDistKm
+            snapDistKm,
+            era
           );
-          const waterSnap = snapScreenToVisibleWaterway(sx, sy, scene, 14);
           placementPreviewRef.current = null;
-          if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
+          if (riverEval) {
             onAddChokepoint(
               Number(riverEval.snappedLon.toFixed(4)),
               Number(riverEval.snappedLat.toFixed(4)),
-              'river_ford'
-            );
-          } else if (waterSnap) {
-            onAddChokepoint(
-              Number(waterSnap.lon.toFixed(4)),
-              Number(waterSnap.lat.toFixed(4)),
               'river_ford'
             );
           } else {
@@ -1473,11 +1468,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       } else if (drag.type === 'chokepoint' && drag.id && !isPresetHistoricalChokepoint(drag.id)) {
         const draggedCp = chokepoints.find((c) => c.id === drag.id);
         if (draggedCp?.kind === 'river_ford') {
-          // 津渡不可自由拖拽，只能沿连通水路航道曲线平滑滑动
-          const snapped = projectPointToWaterways(lon, lat, routes, routePaths);
-          if (snapped) {
-            const nextLon = Number(snapped.lon.toFixed(4));
-            const nextLat = Number(snapped.lat.toFixed(4));
+          // 津渡不可脱离水系自由拖拽，只能沿底图激活江河水系平滑滑动
+          const riverEval = evaluateNearestRiverFordSuitability(
+            lon,
+            lat,
+            dem,
+            config.usePaleoGeography,
+            60,
+            era
+          );
+          if (riverEval && !isFordSuitabilityBlocked(riverEval.suitability)) {
+            const nextLon = Number(riverEval.snappedLon.toFixed(4));
+            const nextLat = Number(riverEval.snappedLat.toFixed(4));
             drag.lastLon = nextLon;
             drag.lastLat = nextLat;
             pendingDragMoveRef.current = {
@@ -1574,42 +1576,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             lat <= CHINA_BOUNDS.latMax;
           if (inBounds) {
             const pxPerKm = (cameraRef.current.baseScale * cameraRef.current.zoom) / 2.2;
-            const snapDistKm = Math.max(12, Math.min(26, 16 / Math.max(0.4, pxPerKm)));
+            const snapDistKm = Math.max(8, Math.min(24, 15 / Math.max(0.4, pxPerKm)));
             const riverEval = evaluateNearestRiverFordSuitability(
               lon,
               lat,
               dem,
               config.usePaleoGeography,
-              snapDistKm
+              snapDistKm,
+              era
             );
-            const snap = snapScreenToVisibleWaterway(sx, sy, scene, 14);
-            if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
+            if (riverEval) {
               const [rwx, rwy] = lonLatToWorld(riverEval.snappedLon, riverEval.snappedLat);
+              const blocked = isFordSuitabilityBlocked(riverEval.suitability);
               placementPreviewRef.current = {
                 wx: rwx,
                 wy: rwy,
                 kind: 'river_ford',
                 widthM: riverEval.estimatedWidthM,
                 riverName: riverEval.river.name,
-                blockedReason:
-                  riverEval.suitability === 'suitable'
-                    ? undefined
-                    : getFordSuitabilityLabel(riverEval.suitability),
-              };
-            } else if (snap) {
-              placementPreviewRef.current = {
-                wx: snap.wx,
-                wy: snap.wy,
-                kind: 'river_ford',
-                widthM: riverEval?.estimatedWidthM,
-                riverName: riverEval?.river.name,
+                isOptionalFord: riverEval.suitability === 'too_narrow',
+                blockedReason: blocked ? getFordSuitabilityLabel(riverEval.suitability) : undefined,
               };
             } else {
               placementPreviewRef.current = {
                 wx,
                 wy,
                 kind: 'mountain_pass',
-                widthM: riverEval ? riverEval.estimatedWidthM : undefined,
               };
             }
           } else {
@@ -2096,7 +2088,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 bg-[#111822]/95 border border-[#D99B26]/50 rounded-md text-xs text-[#F5D38E] shadow-lg pointer-events-none">
           {toolMode === 'add_settlement' && '点击陆地任意位置添加新城池，Voronoi 疆域将实时重算'}
           {toolMode === 'add_chokepoint' &&
-            '青绿高亮为宽河宜渡段（点击放置津渡），红虚线为急流/峡谷/沼泽不宜建渡，其余陆地放置关隘'}
+            '点击任意江河水系放置津渡（青绿为宽河必渡段、浅蓝为支流/运河可选渡口，红虚线为急流峡谷不宜建渡），其余陆地放置关隘'}
           {toolMode === 'connect_route' &&
             (connectStartId
               ? `已选「${getGraphNodeDisplayName(connectStartId, settlementsById, chokepointsById, era)}」：请点击绿环标出的城池 / 关隘 / 津渡建路或断路（大河阻隔须经津渡分段）`

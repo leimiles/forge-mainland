@@ -43,7 +43,7 @@ import {
   computeRiverHydrologyMetrics,
   computeRouteMetrics,
   computeRoutePath,
-  computeWaterwaySegmentCosts,
+  computeWaterwaySliceMetrics,
   costToTrafficRgb,
   evaluateLandTraversalCost,
   getFordsLockingWaterway,
@@ -81,17 +81,13 @@ function marshToPolygonRing(marsh: MarshZone): [number, number][] {
 }
 
 /**
- * Sample per-segment traversal cost along a route polyline (one value per consecutive segment)
+ * Sample per-segment traversal cost along a land route polyline (one value per consecutive segment)
  */
-function computeRouteSegmentCosts(
-  route: RouteEdge,
+function computeLandRouteSegmentCosts(
   pathCoords: [number, number][],
   dem: DEMGrid,
   config: VoronoiConfig
 ): { segmentCosts: number[]; avgSegmentCost: number } {
-  if (route.routeType === 'river_way') {
-    return computeWaterwaySegmentCosts(pathCoords, dem);
-  }
   if (pathCoords.length < 2) {
     return { segmentCosts: [], avgSegmentCost: 1.0 };
   }
@@ -510,6 +506,63 @@ export function buildMasterGeoJSON(
     .map((r) => {
       const pathCoords =
         allRoutePaths[r.id] || computeRoutePath(r, settlementsById, chokepointsById, dem, config);
+
+      if (r.routeType === 'river_way') {
+        const ws = computeWaterwaySliceMetrics(
+          r,
+          settlementsById,
+          chokepoints,
+          dem,
+          config,
+          pathCoords,
+          era,
+          chokepointsById
+        );
+        const lockingFordIds = ws.lockingFords.map((cp) => cp.id);
+        return {
+          type: 'Feature',
+          id: r.id,
+          geometry: {
+            type: 'LineString',
+            coordinates: pathCoords,
+          },
+          properties: {
+            feature_type: 'route',
+            scale_level: r.scaleLevel ?? 1,
+            name: getRouteDisplayName(r, settlementsById, era, chokepointsById),
+            name_source: r.nameSource || 'geographic',
+            channel: 'waterway',
+            from: r.from,
+            to: r.to,
+            from_node_type: resolveNodeKind(r.from),
+            to_node_type: resolveNodeKind(r.to),
+            route_type: r.routeType,
+            active_eras: r.activeEras ?? null,
+            via_rivers: ws.viaRivers.map((rv) => rv.id),
+            via_marshes: ws.viaMarshes.map((ms) => ms.id),
+            locking_fords: lockingFordIds,
+            via_chokepoints: lockingFordIds,
+            distance_km: ws.lengthKm,
+            flow_direction: ws.flowDirection,
+            downstream_from: ws.downstreamFromId,
+            downstream_to: ws.downstreamToId,
+            from_elev_m: ws.fromElevM,
+            to_elev_m: ws.toElevM,
+            elevation_drop_m: ws.elevationDropM,
+            avg_gradient_m_per_km: ws.avgGradientMPerKm,
+            max_gradient_m_per_km: ws.maxGradientMPerKm,
+            slope_breakdown: ws.slopeBreakdown,
+            bottleneck_width_min_m: ws.bottleneckWidthMinM,
+            bottleneck_width_max_m: ws.bottleneckWidthMaxM,
+            bottleneck_river_id: ws.bottleneckRiverId,
+            bottleneck_river_tier: ws.bottleneckRiverTier,
+            has_canal_segment: ws.hasCanalSegment,
+            has_lake_segment: ws.hasLakeSegment,
+            note: r.note || '',
+          },
+        };
+      }
+
       const metrics = computeRouteMetrics(
         r,
         settlementsById,
@@ -518,11 +571,7 @@ export function buildMasterGeoJSON(
         pathCoords,
         chokepointsById
       );
-      const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
-      const viaChokepoints =
-        r.routeType === 'river_way'
-          ? getFordsLockingWaterway(r.id, chokepoints, allRoutePaths).map((cp) => cp.id)
-          : r.chokepointIds;
+      const { segmentCosts, avgSegmentCost } = computeLandRouteSegmentCosts(pathCoords, dem, config);
 
       return {
         type: 'Feature',
@@ -536,14 +585,14 @@ export function buildMasterGeoJSON(
           scale_level: r.scaleLevel ?? 1,
           name: getRouteDisplayName(r, settlementsById, era, chokepointsById),
           name_source: r.nameSource || 'geographic',
-          channel: r.routeType === 'river_way' ? 'waterway' : 'land',
+          channel: 'land',
           from: r.from,
           to: r.to,
           from_node_type: resolveNodeKind(r.from),
           to_node_type: resolveNodeKind(r.to),
           route_type: r.routeType,
           active_eras: r.activeEras ?? null,
-          via_chokepoints: viaChokepoints,
+          via_chokepoints: r.chokepointIds,
           distance_km: metrics.distanceKm,
           traversal_index: metrics.traversalIndex,
           effective_cost_km: metrics.effectiveCostKm,
@@ -724,7 +773,7 @@ export function buildMasterGeoJSON(
     type: 'FeatureCollection',
     metadata: {
       project: 'Spring_Autumn_Warring_States_SLG',
-      schema_version: '2.2',
+      schema_version: '2.3',
       era_id: era,
       era_label: `${ERA_METADATA[era].label} (${ERA_METADATA[era].year})`,
       era_summary: ERA_METADATA[era].summary,
@@ -751,6 +800,7 @@ export function buildMasterGeoJSON(
         open_lake_land_passable: false,
         marsh_land_barrier: 'high_impedance',
         era_scoped_canals: true,
+        waterway_hydrology_model: 'single_source_river_marsh_slice',
       },
       data_sources_and_methodology: HISTORICAL_AND_GEO_SOURCES,
       voronoi_config: config,
@@ -947,6 +997,8 @@ export function buildGeoRegionGeoJSON(
   // Collect regional internal routes + cross-region gateway routes (tagged with region_relation)
   const includedRouteIds = new Set<string>();
   const routeReferencedChokepointIds = new Set<string>();
+  const routeReferencedRiverIds = new Set<string>();
+  const routeReferencedMarshIds = new Set<string>();
   let internalRouteCount = 0;
   let crossRegionRouteCount = 0;
 
@@ -961,6 +1013,8 @@ export function buildGeoRegionGeoJSON(
         from: string;
         to: string;
         via_chokepoints?: string[];
+        via_rivers?: string[];
+        via_marshes?: string[];
       };
       const fromIn = regionNodeIds.has(p.from);
       const toIn = regionNodeIds.has(p.to);
@@ -972,6 +1026,12 @@ export function buildGeoRegionGeoJSON(
       routeReferencedChokepointIds.add(p.to);
       if (Array.isArray(p.via_chokepoints)) {
         for (const cid of p.via_chokepoints) routeReferencedChokepointIds.add(cid);
+      }
+      if (Array.isArray(p.via_rivers)) {
+        for (const rid of p.via_rivers) routeReferencedRiverIds.add(rid);
+      }
+      if (Array.isArray(p.via_marshes)) {
+        for (const mid of p.via_marshes) routeReferencedMarshIds.add(mid);
       }
       return {
         ...f,
@@ -1062,15 +1122,17 @@ export function buildGeoRegionGeoJSON(
     return false;
   };
 
-  // Natural geography layers strictly intersecting this region's territory (zero unrelated corner leakage)
+  // Natural geography layers strictly intersecting this region's territory or referenced by regional waterways
   const riverFeatures = master.features.filter((f) => {
     if (f.properties.feature_type !== 'river') return false;
+    if (routeReferencedRiverIds.has(String(f.id))) return true;
     const coords = (f.geometry as { coordinates: [number, number][] }).coordinates;
     return polylineHitsRegionMask(coords);
   });
 
   const marshFeatures = master.features.filter((f) => {
     if (f.properties.feature_type !== 'marsh') return false;
+    if (routeReferencedMarshIds.has(String(f.id))) return true;
     const rings = (f.geometry as { coordinates: [number, number][][] }).coordinates;
     const center = (f.properties as { center?: [number, number] }).center;
     if (center && lonLatInRegionMask(center[0], center[1])) return true;
@@ -1366,18 +1428,63 @@ export function buildEngineRuntimeJSON(
       .map((r) => {
         const pathCoords =
           graphRoutePaths[r.id] || computeRoutePath(r, sMap, cpMap, dem, config);
+
+        if (r.routeType === 'river_way') {
+          const ws = computeWaterwaySliceMetrics(
+            r,
+            sMap,
+            chokepoints,
+            dem,
+            config,
+            pathCoords,
+            era,
+            cpMap
+          );
+          const lockingFordIds = ws.lockingFords.map((cp) => cp.id);
+          return {
+            id: r.id,
+            scaleLevel: r.scaleLevel ?? 1,
+            name: getRouteDisplayName(r, sMap, era, cpMap),
+            nameSource: r.nameSource || 'geographic',
+            channel: 'waterway' as const,
+            from: r.from,
+            to: r.to,
+            fromNodeType: sMap[r.from] ? 'settlement' : cpMap[r.from].kind,
+            toNodeType: sMap[r.to] ? 'settlement' : cpMap[r.to].kind,
+            kind: r.routeType,
+            activeEras: r.activeEras ?? null,
+            distKm: ws.lengthKm,
+            viaRivers: ws.viaRivers.map((rv) => rv.id),
+            viaMarshes: ws.viaMarshes.map((ms) => ms.id),
+            lockingFords: lockingFordIds,
+            chokepoints: lockingFordIds,
+            flowDirection: ws.flowDirection,
+            downstreamFrom: ws.downstreamFromId,
+            downstreamTo: ws.downstreamToId,
+            fromElevM: ws.fromElevM,
+            toElevM: ws.toElevM,
+            elevationDropM: ws.elevationDropM,
+            avgGradientMPerKm: ws.avgGradientMPerKm,
+            maxGradientMPerKm: ws.maxGradientMPerKm,
+            slopeBreakdown: ws.slopeBreakdown,
+            bottleneckWidthMinM: ws.bottleneckWidthMinM,
+            bottleneckWidthMaxM: ws.bottleneckWidthMaxM,
+            bottleneckRiverId: ws.bottleneckRiverId,
+            bottleneckRiverTier: ws.bottleneckRiverTier,
+            hasCanalSegment: ws.hasCanalSegment,
+            hasLakeSegment: ws.hasLakeSegment,
+            pathGamePos: pathCoords.map(([lo, la]) => toGamePos(lo, la)),
+          };
+        }
+
         const m = computeRouteMetrics(r, sMap, dem, config, pathCoords, cpMap);
-        const { segmentCosts, avgSegmentCost } = computeRouteSegmentCosts(r, pathCoords, dem, config);
-        const edgeChokepoints =
-          r.routeType === 'river_way'
-            ? getFordsLockingWaterway(r.id, chokepoints, graphRoutePaths).map((cp) => cp.id)
-            : r.chokepointIds;
+        const { segmentCosts, avgSegmentCost } = computeLandRouteSegmentCosts(pathCoords, dem, config);
         return {
           id: r.id,
           scaleLevel: r.scaleLevel ?? 1,
           name: getRouteDisplayName(r, sMap, era, cpMap),
           nameSource: r.nameSource || 'geographic',
-          channel: r.routeType === 'river_way' ? 'waterway' : 'land',
+          channel: 'land' as const,
           from: r.from,
           to: r.to,
           fromNodeType: sMap[r.from] ? 'settlement' : cpMap[r.from].kind,
@@ -1391,7 +1498,7 @@ export function buildEngineRuntimeJSON(
           maxCost: m.maxSegmentCost,
           difficultyBreakdown: m.difficultyBreakdown,
           segmentCosts,
-          chokepoints: edgeChokepoints,
+          chokepoints: r.chokepointIds,
           pathGamePos: pathCoords.map(([lo, la]) => toGamePos(lo, la)),
         };
       }),

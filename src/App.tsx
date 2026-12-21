@@ -46,8 +46,8 @@ import {
   computeVoronoiTerritories,
   detectMajorRiverCrossingForLandRoute,
   evaluateNearestRiverFordSuitability,
-  FORD_REQUIRED_WIDTH_M,
   haversineKm,
+  isFordSuitabilityBlocked,
 } from './engine/voronoiEngine';
 import {
   Chokepoint,
@@ -71,7 +71,7 @@ import {
   WorkspaceTab,
 } from './types/mapTypes';
 
-const STORAGE_KEY = 'jiuzhou_slg_workbench_v14';
+const STORAGE_KEY = 'jiuzhou_slg_workbench_v15';
 
 const INITIAL_TIER_BY_ID = new Map<string, SettlementTier>(
   INITIAL_SETTLEMENTS.map((s) => [s.id, s.tier])
@@ -178,16 +178,12 @@ function sanitizeChokepointsAndRoutes(
   );
   const fordIds = new Set(chokepoints.filter((c) => c.kind === 'river_ford').map((c) => c.id));
   const routes: RouteEdge[] = rawRoutes.map((r) => {
-    const fixedName =
-      r.id === 'route_hanzhong_wancheng_water' && r.name === '汉水上源水道'
-        ? '汉水上游水道'
-        : r.name;
     const cleanIds =
       r.routeType === 'river_way'
         ? []
         : (r.chokepointIds || []).filter((cid) => !fordIds.has(cid));
     const activeEras = r.activeEras ?? initialActiveErasById.get(r.id);
-    return { ...r, name: fixedName, chokepointIds: cleanIds, activeEras };
+    return { ...r, chokepointIds: cleanIds, activeEras };
   });
   return { chokepoints, routes };
 }
@@ -752,23 +748,25 @@ function WorkbenchApp({ initialSrtmRaster }: { initialSrtmRaster: RawElevationRa
 
   const handleAddChokepoint = (lon: number, lat: number, kind: ChokepointKind) => {
     const isFord = kind === 'river_ford';
-    let fordRiverInfo: { riverName: string; widthM: number } | null = null;
+    let fordRiverInfo: { riverName: string; widthM: number; isOptional: boolean } | null = null;
     if (isFord) {
       const riverEval = evaluateNearestRiverFordSuitability(
         lon,
         lat,
         dem,
         config.usePaleoGeography,
-        26
+        26,
+        era
       );
-      if (riverEval && riverEval.estimatedWidthM >= FORD_REQUIRED_WIDTH_M) {
-        if (riverEval.suitability !== 'suitable') {
+      if (riverEval) {
+        if (isFordSuitabilityBlocked(riverEval.suitability)) {
           showToast(`「${riverEval.river.name}」此处不宜建津渡：${riverEval.reasonText}`);
           return;
         }
         fordRiverInfo = {
           riverName: riverEval.river.name,
           widthM: riverEval.estimatedWidthM,
+          isOptional: riverEval.suitability === 'too_narrow',
         };
       }
     }
@@ -786,7 +784,7 @@ function WorkbenchApp({ initialSrtmRaster }: { initialSrtmRaster: RawElevationRa
       modernRef: isFord
         ? fordRiverInfo
           ? `${fordRiverInfo.riverName}自定义渡口（宽约 ${fordRiverInfo.widthM}m）`
-          : '自定义水道津渡'
+          : '自定义江河津渡'
         : '自定义陆路关隘',
       kind,
       tier: 'medium',
@@ -800,8 +798,10 @@ function WorkbenchApp({ initialSrtmRaster }: { initialSrtmRaster: RawElevationRa
     showToast(
       isFord
         ? fordRiverInfo
-          ? `已沿「${fordRiverInfo.riverName}」（宽约 ${fordRiverInfo.widthM}m）放置津渡「${newNode.name}」`
-          : `已沿水道放置津渡「${newNode.name}」`
+          ? fordRiverInfo.isOptional
+            ? `已沿「${fordRiverInfo.riverName}」（支流/运河约 ${fordRiverInfo.widthM}m，非强制）放置津渡「${newNode.name}」`
+            : `已沿「${fordRiverInfo.riverName}」（宽河约 ${fordRiverInfo.widthM}m）放置津渡「${newNode.name}」`
+          : `已放置津渡「${newNode.name}」`
         : `已放置关隘「${newNode.name}」`
     );
   };

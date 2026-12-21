@@ -248,9 +248,11 @@ export interface VectorSceneState {
     blockedReason?: string;
     widthM?: number;
     riverName?: string;
+    isOptionalFord?: boolean;
   } | null;
   fordHighlightRuns?: {
     suitable: [number, number][][];
+    optional: [number, number][][];
     unsuitable: [number, number][][];
   } | null;
   routeProfileProbe?: RouteProfileProbe | null;
@@ -1484,14 +1486,33 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
   }
 
-  // 9a. Highlight Suitable & Unsuitable Wide River Reaches for Ford Placement (when add_chokepoint tool is active)
+  // 9a. Highlight River Reaches for Ford Placement (when add_chokepoint tool is active)
   if (state.toolMode === 'add_chokepoint' && state.fordHighlightRuns) {
-    const { suitable, unsuitable } = state.fordHighlightRuns;
+    const { suitable, optional, unsuitable } = state.fordHighlightRuns;
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Unsuitable wide reaches (steep rapids / steep gorge / marsh bog): muted coral-red dashed corridor
+    // Optional tributary / canal reaches (<180m, non-mandatory): gentle sky-blue glow
+    if (optional.length > 0) {
+      ctx.beginPath();
+      for (const run of optional) {
+        if (run.length < 2) continue;
+        ctx.moveTo(panX + run[0][0] * scale, panY + run[0][1] * scale);
+        for (let i = 1; i < run.length; i++) {
+          ctx.lineTo(panX + run[i][0] * scale, panY + run[i][1] * scale);
+        }
+      }
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.lineWidth = 5.4 * k;
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.68)';
+      ctx.lineWidth = 1.7 * k;
+      ctx.stroke();
+    }
+
+    // Unsuitable reaches (steep rapids / steep gorge / marsh bog): coral-red dashed corridor
     if (unsuitable.length > 0) {
       ctx.beginPath();
       for (const run of unsuitable) {
@@ -1502,13 +1523,13 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
         }
       }
       ctx.strokeStyle = 'rgba(248, 113, 113, 0.72)';
-      ctx.lineWidth = 3.2 * k;
+      ctx.lineWidth = 3.0 * k;
       ctx.setLineDash([4.5 * k, 4.0 * k]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // Suitable wide reaches (flat & accessible banks): luminous teal-emerald corridor + crisp center glow
+    // Suitable wide reaches (>=180m mandatory ford corridors): luminous teal-emerald corridor + crisp center glow
     if (suitable.length > 0) {
       ctx.beginPath();
       for (const run of suitable) {
@@ -1531,19 +1552,29 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
 
   // 9b. Live Chokepoint / Ford Placement Snap Preview
   if (state.placementPreview && state.toolMode === 'add_chokepoint') {
-    const { wx, wy, kind, blockedReason, widthM, riverName } = state.placementPreview;
+    const { wx, wy, kind, blockedReason, widthM, riverName, isOptionalFord } = state.placementPreview;
     const sx = panX + wx * scale;
     const sy = panY + wy * scale;
     const isFord = kind === 'river_ford';
     const isBlocked = Boolean(blockedReason);
-    const previewColor = isBlocked ? '#F87171' : isFord ? '#2DD4BF' : '#E07A5F';
+    const previewColor = isBlocked
+      ? '#F87171'
+      : isFord
+        ? isOptionalFord
+          ? '#38BDF8'
+          : '#2DD4BF'
+        : '#E07A5F';
     const sz = 5.4 * k;
 
     ctx.save();
     if (isFord || isBlocked) {
       ctx.beginPath();
       ctx.arc(sx, sy, sz + 5.5 * k, 0, Math.PI * 2);
-      ctx.strokeStyle = isBlocked ? 'rgba(248, 113, 113, 0.85)' : 'rgba(45, 212, 191, 0.82)';
+      ctx.strokeStyle = isBlocked
+        ? 'rgba(248, 113, 113, 0.85)'
+        : isOptionalFord
+          ? 'rgba(56, 189, 248, 0.82)'
+          : 'rgba(45, 212, 191, 0.82)';
       ctx.lineWidth = 1.45 * k;
       ctx.setLineDash([3 * k, 2.5 * k]);
       ctx.stroke();
@@ -1565,12 +1596,12 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
 
     const shortRiver = riverName ? riverName.replace(/（.*）/, '') : '';
     const previewLabel = isBlocked
-      ? `不宜建渡 · ${blockedReason}${widthM ? ` (${widthM}m)` : ''}`
+      ? `不宜建渡 · ${shortRiver ? `${shortRiver} ` : ''}${blockedReason}${widthM ? ` (${widthM}m)` : ''}`
       : isFord
-        ? `宜建津渡 · ${shortRiver ? `${shortRiver} ` : ''}${widthM ? `宽约${widthM}m` : '水道'}`
-        : widthM
-          ? `窄河约${widthM}m可直跨 · 陆地关隘`
-          : '陆地 · 关隘';
+        ? isOptionalFord
+          ? `可建渡口（非强制）· ${shortRiver ? `${shortRiver} ` : ''}${widthM ? `约${widthM}m` : ''}`
+          : `宽河必渡 · 宜建津渡 · ${shortRiver ? `${shortRiver} ` : ''}${widthM ? `宽约${widthM}m` : ''}`
+        : '陆地 · 关隘';
 
     drawCachedLabel(
       ctx,
@@ -1578,7 +1609,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       sx,
       sy - sz - 10 * k,
       9.4 * k,
-      isBlocked ? '#FECACA' : isFord ? '#99F6E4' : '#FED7AA',
+      isBlocked ? '#FECACA' : isFord ? (isOptionalFord ? '#BAE6FD' : '#99F6E4') : '#FED7AA',
       '#090F16',
       0.34,
       600,
@@ -1819,7 +1850,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
     }
   }
 
-  // 14. Interactive Along-Route / Along-River Profile Probe (hovered point / contiguous span highlight)
+  // 14. Interactive Along-Route / Along-River / Along-Waterway Profile Probe
   const routeProbe = state.routeProfileProbe;
   const probeMatchesSelection =
     routeProbe &&
@@ -1841,7 +1872,7 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
                 ? '#F59E0B'
                 : '#22C55E');
 
-    // Highlight exact sub-segment polyline (or full river profile gradient) when hovering
+    // Highlight exact sub-segment polyline (or full river/waterway profile gradient) when hovering
     if (routeProbe.spanCoords && routeProbe.spanCoords.length >= 2) {
       ctx.save();
       ctx.lineCap = 'round';
@@ -1910,18 +1941,13 @@ export function drawVectorOverlay(canvas: HTMLCanvasElement, state: VectorSceneS
       ctx.fill();
 
       // Compact tactical callout pill above probe
-      const isWaterLevel =
-        routeProbe.level === 'water_smooth' ||
-        routeProbe.level === 'water_moderate' ||
-        routeProbe.level === 'water_hard';
-      const text =
-        routeProbe.targetKind === 'river'
-          ? `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${routeProbe.label}${
-              routeProbe.subtitle ? ` · ${routeProbe.subtitle}` : ''
-            }`
-          : `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${
-              isWaterLevel ? `${routeProbe.cost.toFixed(2)}×` : `${routeProbe.cost.toFixed(1)}×`
-            } ${routeProbe.label}`;
+      const isHydroProbe =
+        routeProbe.targetKind === 'river' || routeProbe.targetKind === 'waterway';
+      const text = isHydroProbe
+        ? `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${routeProbe.label}${
+            routeProbe.subtitle ? ` · ${routeProbe.subtitle}` : ''
+          }`
+        : `${Math.round(routeProbe.distKm)}km · ${routeProbe.elevM}m · ${routeProbe.cost.toFixed(1)}× ${routeProbe.label}`;
       const fontSize = Math.max(10, 10.2 * k);
       ctx.font = `600 ${fontSize.toFixed(1)}px ${SANS_STACK}`;
       const textW = ctx.measureText(text).width;

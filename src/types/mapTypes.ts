@@ -371,7 +371,7 @@ export type SelectedEntity =
   | null;
 
 export interface RouteProfileProbe {
-  targetKind?: 'route' | 'river';
+  targetKind?: 'route' | 'river' | 'waterway';
   routeId: string;
   lon: number;
   lat: number;

@@ -11,7 +11,7 @@ import {
 import { sampleElevationAt } from '../engine/demGenerator';
 import {
   computeRouteMetrics,
-  getFordsLockingWaterway,
+  computeWaterwaySliceMetrics,
   getLockedWaterwaysForFord,
 } from '../engine/voronoiEngine';
 import {
@@ -371,8 +371,8 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                   <th className="py-2.5 px-3 font-medium">类型 / 依据</th>
                   <th className="py-2.5 px-3 font-medium">关联津渡 / 卡口</th>
                   <th className="py-2.5 px-3 font-medium text-right">测地距离</th>
-                  <th className="py-2.5 px-3 font-medium text-right">通行指数</th>
-                  <th className="py-2.5 px-3 font-medium text-right">最高海拔</th>
+                  <th className="py-2.5 px-3 font-medium text-right">通行指数 / 坡降</th>
+                  <th className="py-2.5 px-3 font-medium text-right">最高海拔 / 落差</th>
                   <th className="py-2.5 px-3 font-medium">考据备注</th>
                   <th className="py-2.5 px-3.5 font-medium text-right">定位</th>
                 </tr>
@@ -381,27 +381,45 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                 {filteredRoutes.map((r) => {
                   const aName = getGraphNodeDisplayName(r.from, settlementsById, chokepointsById, era);
                   const bName = getGraphNodeDisplayName(r.to, settlementsById, chokepointsById, era);
-                  const m = computeRouteMetrics(
-                    r,
-                    settlementsById,
-                    dem,
-                    config,
-                    routePaths[r.id],
-                    chokepointsById
-                  );
+                  const isWater = r.routeType === 'river_way';
+                  const ws = isWater
+                    ? computeWaterwaySliceMetrics(
+                        r,
+                        settlementsById,
+                        chokepoints,
+                        dem,
+                        config,
+                        routePaths[r.id],
+                        era,
+                        chokepointsById
+                      )
+                    : null;
+                  const m = !isWater
+                    ? computeRouteMetrics(
+                        r,
+                        settlementsById,
+                        dem,
+                        config,
+                        routePaths[r.id],
+                        chokepointsById
+                      )
+                    : null;
                   const routeName = getRouteDisplayName(r, settlementsById, era, chokepointsById);
-                  const cpNames =
-                    r.routeType === 'river_way'
-                      ? getFordsLockingWaterway(r.id, chokepoints, routePaths)
-                          .map((cp) => cp.name)
-                          .join('、')
-                      : [
-                          chokepointsById[r.from]?.name,
-                          chokepointsById[r.to]?.name,
-                          ...r.chokepointIds.map((cid) => chokepointsById[cid]?.name),
-                        ]
-                          .filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx)
-                          .join('、');
+                  const cpNames = isWater
+                    ? (ws?.lockingFords ?? []).map((cp) => cp.name).join('、')
+                    : [
+                        chokepointsById[r.from]?.name,
+                        chokepointsById[r.to]?.name,
+                        ...r.chokepointIds.map((cid) => chokepointsById[cid]?.name),
+                      ]
+                        .filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx)
+                        .join('、');
+                  const waterRefNames = ws
+                    ? [
+                        ...ws.viaRivers.map((rv) => rv.name),
+                        ...ws.viaMarshes.map((ms) => ms.name),
+                      ].join('·')
+                    : '';
                   return (
                     <tr
                       key={r.id}
@@ -409,7 +427,7 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                       className="hover:bg-[#172231] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3.5 font-medium text-[#E6EDF3]">
-                        <span className={r.routeType === 'river_way' ? 'text-[#7DD3FC]' : 'text-[#E6EDF3]'}>
+                        <span className={isWater ? 'text-[#7DD3FC]' : 'text-[#E6EDF3]'}>
                           {routeName}
                         </span>
                       </td>
@@ -432,16 +450,32 @@ export const DataTableView: React.FC<DataTableViewProps> = ({
                         >
                           {r.nameSource === 'historical' ? '史籍专名' : '地理通名'}
                         </span>
+                        {isWater && waterRefNames && (
+                          <div className="text-[10px] text-[#64748B] truncate max-w-[160px] mt-0.5">
+                            {waterRefNames}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-[#E5A93B]">{cpNames || '—'}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                        {m.distanceKm} km
+                        {isWater ? ws!.lengthKm : m!.distanceKm} km
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
-                        {m.traversalIndex.toFixed(2)}×
+                        {isWater ? (
+                          <span className="text-[#7DD3FC]">{ws!.avgGradientMPerKm} m/km</span>
+                        ) : (
+                          `${m!.traversalIndex.toFixed(2)}×`
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
-                        {m.maxElevationM} m
+                        {isWater ? (
+                          <span>
+                            {ws!.flowDirection === 'flat' ? '平水' : `降 ${ws!.elevationDropM} m`}
+                            {ws!.bottleneckWidthMinM ? ` · 窄${ws!.bottleneckWidthMinM}m` : ''}
+                          </span>
+                        ) : (
+                          `${m!.maxElevationM} m`
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-[#7D8FA6]">{r.note || '—'}</td>
                       <td className="py-2.5 px-3.5 text-right">
